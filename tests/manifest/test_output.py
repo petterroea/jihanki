@@ -64,7 +64,26 @@ def test_deliver_fails_when_no_artifacts(tmp_path):
     )
 
     with pytest.raises(NoArtifactsError, match="No artifacts matched"):
-        o.deliver("job-123", tmp_path / "out")
+        o.deliver("job-123", True, tmp_path / "out")
+
+    assert not (tmp_path / "delivered").exists()
+
+
+def test_deliver_does_not_deliver_files_when_build_failed(tmp_path):
+    build_dir = tmp_path / "build"
+    (build_dir / "out").mkdir(parents=True)
+    (build_dir / "out" / "artifact.bin").write_text("artifact")
+
+    o = _make_output(
+        {
+            "destination": {
+                "provider": "filesystem",
+                "options": {"location": str(tmp_path / "delivered")},
+            },
+        }
+    )
+
+    o.deliver("job-123", False, build_dir)
 
     assert not (tmp_path / "delivered").exists()
 
@@ -230,6 +249,7 @@ def test_webhook_notification_serializes_paths(monkeypatch):
     handler = WebhookNotificationHandler({"url": "https://example.com/hook"})
     handler.notify(
         "job-123",
+        True,
         {"job-123/out.bin": "abc123"},
         {},
         datetime(2026, 4, 20, 12, 0, 0, tzinfo=timezone.utc),
@@ -237,6 +257,7 @@ def test_webhook_notification_serializes_paths(monkeypatch):
 
     assert queued["url"] == "https://example.com/hook"
     assert queued["payload"]["job_id"] == "job-123"
+    assert queued["payload"]["success"] is True
     assert queued["payload"]["files"] == {"job-123/out.bin": "abc123"}
     assert queued["payload"]["started_at"] == "2026-04-20T12:00:00Z"
     assert queued["payload"]["completed_at"] == "2026-04-20T12:00:05Z"
@@ -278,6 +299,7 @@ def test_webhook_notification_supports_headers(monkeypatch):
     )
     handler.notify(
         "job-123",
+        False,
         {"job-123/out.bin": "abc123"},
         {},
         datetime(2026, 4, 20, 12, 0, 0, tzinfo=timezone.utc),
@@ -285,6 +307,7 @@ def test_webhook_notification_supports_headers(monkeypatch):
 
     assert queued["url"] == "https://example.com/hook"
     assert queued["payload"]["job_id"] == "job-123"
+    assert queued["payload"]["success"] is False
     assert queued["payload"]["files"] == {"job-123/out.bin": "abc123"}
     assert queued["payload"]["started_at"] == "2026-04-20T12:00:00Z"
     assert queued["payload"]["completed_at"] == "2026-04-20T12:00:05Z"

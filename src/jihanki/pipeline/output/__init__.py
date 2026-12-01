@@ -93,32 +93,41 @@ class Output:
             d["Notification"] = "None"
         return d
 
-    def deliver(self, job_id: str, out_dir: Path, started_at=None):
+    def deliver(self, job_id: str, success: bool, out_dir: Path, started_at=None):
         # Use glob to create list of all files that should be included in the end result
         log.debug("Finding files to deliver")
         files = find_files(self.patterns, out_dir)
         if len(files) == 0:
-            raise NoArtifactsError(
-                f"No artifacts matched output patterns: {', '.join(self.patterns)}"
-            )
+            if success:
+                raise NoArtifactsError(
+                    f"No artifacts matched output patterns: {', '.join(self.patterns)}"
+                )
+            else:
+                log.warning("No artifacts matched, but ignoring as build failed")
 
         log.info("Creating artifact zip file")
         with tempfile.TemporaryDirectory() as tmpdir:
             tmpdir_p = Path(tmpdir)
 
-            result_files = self.packager.package(job_id, files, out_dir, tmpdir_p)
+            result_files = []
+            metadata = None
+            if success:
+                result_files = self.packager.package(job_id, files, out_dir, tmpdir_p)
 
-            # TODO calculate size of all files
+                # TODO calculate size of all files
 
-            # Deliver the results
-            metadata = self.destination_handler.deliver(tmpdir_p)
-            log.info("Successfully delivered file")
+                # Deliver the results
+                metadata = self.destination_handler.deliver(tmpdir_p)
+                log.info("Successfully delivered file")
+            else:
+                log.info("Not delivering files as build failed")
+
             if self.notification_handler:
                 file_checksums = {}
                 for p in result_files:
                     sha256 = hashlib.sha256(p.read_bytes()).hexdigest()
                     file_checksums[str(p.relative_to(tmpdir))] = sha256
                 self.notification_handler.notify(
-                    job_id, file_checksums, metadata, started_at
+                    job_id, success, file_checksums, metadata, started_at
                 )
                 log.info("Successfully notified of completion")

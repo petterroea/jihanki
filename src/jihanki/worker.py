@@ -200,14 +200,14 @@ def run_job(variables, pipeline):
 
         if exit_code != 0:
             log.error(f"Build command failed with exit code {exit_code}")
-            pipeline.build.persist_build_logs(job.id, build_logs)
-            return
 
-        log.info("Done running build")
+        success = exit_code == 0
+
+        log.info(f"Done running build. Success: {success}")
 
         # Persist build logs
         pipeline.build.persist_build_logs(job.id, build_logs)
 
         # Deliver the results
-        pipeline.deliver(job.id, output_dir, started_at)
+        pipeline.deliver(job.id, success, output_dir, started_at)
     log.info("Done")

@@ -9,7 +9,7 @@ log = logging.getLogger(__name__)
 class DestinationHandler:
     """Base class for delivering packaged build artifacts to their final destination."""
 
-    def deliver(self, filename):
+    def deliver(self, foundfiles_dir: Path) -> None:
         raise RuntimeError("Not implemented")
 
 

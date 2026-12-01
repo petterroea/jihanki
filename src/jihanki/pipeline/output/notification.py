@@ -11,7 +11,9 @@ log = logging.getLogger(__name__)
 class NotificationHandler:
     """Base class for sending notifications about completed CI pipeline jobs."""
 
-    def notify(self, job_id):
+    def notify(
+        self, job_id: str, success: bool, files, destination_metadata, started_at=None
+    ) -> None:
         raise RuntimeError("Not implemented")
 
 
@@ -21,6 +23,8 @@ def send_webhook_async(url, payload, headers=None):
         log.error(
             "Webhook to %s returned %s: %s", url, response.status_code, response.text
         )
+    else:
+        log.info(f"Webhook response was OK: HTTP {response.status_code}")
 
 
 def utc_now():
@@ -35,7 +39,9 @@ class DiscordNotificationHandler(NotificationHandler):
     def __init__(self, options):
         self.webhook = options["webhook"]
 
-    def notify(self, job_id, files, destination_metadata, started_at=None):
+    def notify(
+        self, job_id: str, success: bool, files, destination_metadata, started_at=None
+    ):
         from jihanki.redis import redis_connection
 
         q = Queue(connection=redis_connection)
@@ -64,13 +70,16 @@ class WebhookNotificationHandler(NotificationHandler):
         for header_name, env_name in options.get("headers_from_env", {}).items():
             self.headers[header_name] = os.environ[env_name]
 
-    def notify(self, job_id, files, destination_metadata, started_at=None):
+    def notify(
+        self, job_id: str, success: bool, files, destination_metadata, started_at=None
+    ):
         from jihanki.redis import redis_connection
 
         q = Queue(connection=redis_connection)
         completed_at = utc_now()
         payload = {
             "job_id": job_id,
+            "success": success,
             "files": files,
             "completed_at": utc_iso(completed_at),
         }
@@ -94,5 +103,7 @@ class CliNotificationHandler(NotificationHandler):
     def __init__(self):
         pass
 
-    def notify(self, job_id, files, destination_metadata, started_at=None):
-        log.info(f"BUILD COMPLETE: jobid {job_id} files {files}")
+    def notify(
+        self, job_id: str, success: bool, files, destination_metadata, started_at=None
+    ):
+        log.info(f"BUILD COMPLETE: jobid {job_id} success? {success} files {files}")
