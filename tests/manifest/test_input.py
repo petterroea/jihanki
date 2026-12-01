@@ -1,6 +1,8 @@
-import pytest
 from unittest.mock import MagicMock
+
+import pytest
 from pydantic import ValidationError
+
 from jihanki.pipeline.input import Input
 from jihanki.pipeline.schema import InputSchema
 

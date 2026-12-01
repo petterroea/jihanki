@@ -1,5 +1,6 @@
-from redis import Redis
 import os
+
+from redis import Redis
 
 REDIS_HOST = os.environ.get("REDIS_HOST", "redis")
 

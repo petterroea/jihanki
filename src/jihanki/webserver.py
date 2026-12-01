@@ -1,17 +1,15 @@
-from sanic import Sanic
-from sanic.response import text, json
+import logging
+import os
+from pathlib import Path
 
+import yaml
 from rq import Queue
+from sanic import Sanic
+from sanic.response import json, text
 
-from .worker import run_job
 from .pipeline import get_pipelines
 from .redis import redis_connection
-
-from pathlib import Path
-import os
-import yaml
-
-import logging
+from .worker import run_job
 
 log = logging.getLogger(__name__)
 

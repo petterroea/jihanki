@@ -34,7 +34,7 @@ def test_shared_cache_in_volumes(tmp_path):
     )
     pipeline = Pipeline("test", schema, Path("/fake/pipelines.yml"))
 
-    with init_volumes("test-job", {}, pipeline) as (volumes, output_dir):
+    with init_volumes("test-job", {}, pipeline) as (volumes, _output_dir):
         assert "/host/cache:/build/cache" in volumes
         assert "/host/temp:/build/temp" in volumes
 
@@ -63,7 +63,7 @@ def test_no_shared_cache_in_volumes(tmp_path):
     )
     pipeline = Pipeline("test", schema, Path("/fake/pipelines.yml"))
 
-    with init_volumes("test-job", {}, pipeline) as (volumes, output_dir):
+    with init_volumes("test-job", {}, pipeline) as (volumes, _output_dir):
         # Only the /output mount should be present
         assert len(volumes) == 1
         assert "/output" in volumes[0]

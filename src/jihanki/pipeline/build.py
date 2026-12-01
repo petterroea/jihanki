@@ -1,9 +1,8 @@
-from .source import FilesystemBuildMaterialSource
-
+import logging
 from datetime import datetime
 from pathlib import Path
 
-import logging
+from .source import FilesystemBuildMaterialSource
 
 log = logging.getLogger(__name__)
 

@@ -1,6 +1,7 @@
-from .env import EnvironmentVariable
-from pathlib import Path
 import hashlib
+from pathlib import Path
+
+from .env import EnvironmentVariable
 
 
 class FileFromVar:
@@ -26,7 +27,7 @@ class FileFromVar:
         with host_location.open("w") as f:
             f.write(variables[self.fieldname])
 
-        return "%s:%s" % (host_location.absolute(), self.destination)
+        return f"{host_location.absolute()}:{self.destination}"
 
 
 class Input:
@@ -40,7 +41,7 @@ class Input:
     def validate(self, request):
         variables = request.json
 
-        for key, value in self.environment_variables.items():
+        for key in self.environment_variables:
             result = self.environment_variables[key].validate(variables)
             if result is not None:
                 return result
@@ -53,7 +54,7 @@ class Input:
 
     def get_env_variables(self, variables):
         env = {}
-        for key, value in self.environment_variables.items():
+        for key in self.environment_variables:
             env[key] = self.environment_variables[key].get_value(variables)
         return env
 

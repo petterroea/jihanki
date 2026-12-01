@@ -1,8 +1,8 @@
-import requests
-import os
 import logging
-
+import os
 from datetime import datetime, timezone
+
+import requests
 from rq import Queue
 
 log = logging.getLogger(__name__)

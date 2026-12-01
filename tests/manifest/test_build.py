@@ -1,9 +1,11 @@
-import pytest
 from pathlib import Path
+
+import pytest
 from pydantic import ValidationError
+
 from jihanki.pipeline.build import Build
-from jihanki.pipeline.source import FilesystemBuildMaterialSource
 from jihanki.pipeline.schema import BuildSchema
+from jihanki.pipeline.source import FilesystemBuildMaterialSource
 
 
 def test_minimal_build():

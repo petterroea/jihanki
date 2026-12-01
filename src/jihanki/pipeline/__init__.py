@@ -1,13 +1,12 @@
+import logging
+from pathlib import Path
+
 import yaml
 
 from .build import Build
 from .input import Input
 from .output import Output
 from .schema import PipelinesFileSchema
-
-from pathlib import Path
-
-import logging
 
 log = logging.getLogger(__name__)
 

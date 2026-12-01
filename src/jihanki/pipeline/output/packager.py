@@ -1,9 +1,7 @@
-import shutil
-from zipfile import ZipFile
-
-from pathlib import Path
-
 import logging
+import shutil
+from pathlib import Path
+from zipfile import ZipFile
 
 logger = logging.getLogger(__name__)
 

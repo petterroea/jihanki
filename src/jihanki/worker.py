@@ -1,17 +1,14 @@
-from typing import Optional
-import docker
-
-from datetime import datetime, timezone
-from rq import get_current_job
-
+import logging
 import os
 import shutil
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 
-from jihanki.pipeline import Pipeline
+import docker
+from rq import get_current_job
 
-import logging
+from jihanki.pipeline import Pipeline
 
 logging.basicConfig(level=logging.DEBUG)
 log = logging.getLogger(__name__)
@@ -47,14 +44,14 @@ def init_volumes(job_id: str, variables, pipeline: Pipeline):
     output_dir.mkdir()
 
     # Outputs go to a hardcoded place for now, inputs are a bit more tricky.
-    volumes = ["%s:%s" % (output_dir.absolute(), "/output")]
+    volumes = ["{}:{}".format(output_dir.absolute(), "/output")]
 
     # Copy code files
-    code_dir: Optional[Path] = None
+    code_dir: Path | None = None
     if pipeline.build.build_material_source is not None:
         code_dir = scratchdir / "code"
         pipeline.build.get_code(code_dir)
-        volumes.append("%s:%s" % (str(code_dir.absolute()), pipeline.build.workdir))
+        volumes.append(f"{code_dir.absolute()!s}:{pipeline.build.workdir}")
 
     # Ensure permissions
     # yolo

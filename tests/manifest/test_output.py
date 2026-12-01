@@ -1,18 +1,20 @@
-import pytest
 import stat
 from datetime import datetime, timezone
+
+import pytest
 from pydantic import ValidationError
+
 from jihanki.pipeline.output import NoArtifactsError, Output
-from jihanki.pipeline.output.packager import ZipPackager, CopyPackager
 from jihanki.pipeline.output.destination import (
     FilesystemDestinationHandler,
     RedisDestinationHandler,
 )
 from jihanki.pipeline.output.notification import (
+    CliNotificationHandler,
     DiscordNotificationHandler,
     WebhookNotificationHandler,
-    CliNotificationHandler,
 )
+from jihanki.pipeline.output.packager import CopyPackager, ZipPackager
 from jihanki.pipeline.schema import OutputSchema
 
 

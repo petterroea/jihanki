@@ -1,5 +1,6 @@
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field
-from typing import Literal, Optional
 
 
 class BuildMaterialOptionsSchema(BaseModel):
@@ -8,7 +9,7 @@ class BuildMaterialOptionsSchema(BaseModel):
 
 class BuildMaterialSchema(BaseModel):
     source: Literal["filesystem", "none"] = "none"
-    options: Optional[BuildMaterialOptionsSchema] = None
+    options: BuildMaterialOptionsSchema | None = None
 
 
 class BuildSchema(BaseModel):
@@ -25,7 +26,7 @@ class BuildSchema(BaseModel):
         default_factory=BuildMaterialSchema, alias="build-material"
     )
     shared_cache: list[str] = []
-    persist_build_logs_to: Optional[str] = None
+    persist_build_logs_to: str | None = None
 
 
 class EnvVarSchema(BaseModel):

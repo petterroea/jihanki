@@ -25,7 +25,7 @@ dynamic = ["version"]
 
 dev = [
     "pytest",
-    "ruff"
+    "ruff==0.17.6"
 ]
 
 [tool.setuptools.packages.find]
