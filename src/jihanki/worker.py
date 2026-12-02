@@ -14,6 +14,7 @@ logging.basicConfig(level=logging.DEBUG)
 log = logging.getLogger(__name__)
 
 RUN_UID = os.getuid()
+RUN_GID = os.getgid()
 
 
 @contextmanager
@@ -56,13 +57,13 @@ def init_volumes(job_id: str, variables, pipeline: Pipeline):
     # Ensure permissions
     # yolo
     """
-    log.info(f"Chowning with user {RUN_UID}")
-    shutil.chown(code_dir, user=RUN_UID)
-    for root, dirs, files in os.walk(code_dir):  
+    log.info(f"Chowning with user {RUN_UID}:{RUN_GID}")
+    shutil.chown(code_dir, user=RUN_UID, group=RUN_GID)
+    for root, dirs, files in os.walk(code_dir):
         for directory in dirs:
-            shutil.chown(Path(root, directory), user=RUN_UID)
+            shutil.chown(Path(root, directory), user=RUN_UID, group=RUN_GID)
         for file in files:
-            shutil.chown(Path(root, file), user=RUN_UID)
+            shutil.chown(Path(root, file), user=RUN_UID, group=RUN_GID)
 
     """
     volumes.extend(pipeline.input.create_variable_files(input_dir, variables))
@@ -145,7 +146,7 @@ def run_job(variables, pipeline):
             log.info("Image has been pulled")
 
         workdir = pipeline.build.workdir
-        container_user = pipeline.build.user or str(RUN_UID)
+        container_user = pipeline.build.user or f"{RUN_UID}:{RUN_GID}"
 
         log.debug("Creating supporting container")
         environment = get_job_environment(pipeline, variables, job.id)
