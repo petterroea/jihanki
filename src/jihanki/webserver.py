@@ -13,6 +13,7 @@ from .worker import run_job
 
 log = logging.getLogger(__name__)
 
+TIMEOUT_MINUTES = os.environ.get("TIMEOUT_MINUTES", "5")
 
 # Set up pipeline
 pipeline_location = os.environ.get("PIPELINES_LOCATION", "pipelines.yaml")
@@ -84,6 +85,6 @@ async def enqueue_job(request):
         return json({"error": f"Validation failed: {validation_result}"}, status=400)
 
     job = q.enqueue(
-        run_job, request.json, pipeline, job_timeout=5 * 60
+        run_job, request.json, pipeline, job_timeout=int(TIMEOUT_MINUTES) * 60
     )  # Job needs to be done in 4 minutes
     return json({"job_id": job.id})
