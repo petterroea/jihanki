@@ -37,6 +37,7 @@ class EnvironmentVariable:
     """
 
     def __init__(self, name, schema):
+        self.secret = schema.secret
         self.name = name
         self.source = schema.source
         self.fieldname = schema.fieldname

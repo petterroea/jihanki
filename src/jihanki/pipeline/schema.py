@@ -31,12 +31,14 @@ class BuildSchema(BaseModel):
 
 
 class EnvVarSchema(BaseModel):
+    secret: bool = False
     source: Literal["field", "static"]
     fieldname: str = ""
     value: str = ""
 
 
 class FileFromVarSchema(BaseModel):
+    secret: bool = False
     fieldname: str
     destination: str
 
