@@ -8,6 +8,7 @@ class FileFromVar:
     def __init__(self, schema):
         self.fieldname = schema.fieldname
         self.destination = schema.destination
+        self.secret = schema.secret
 
     def validate(self, variables):
         if self.fieldname in variables:
@@ -58,6 +59,29 @@ class Input:
             env[key] = self.environment_variables[key].get_value(variables)
         return env
 
+    def secret_fields(self):
+        fields = {file.fieldname for file in self.files if file.secret}
+        fields.update(
+            var.fieldname
+            for var in self.environment_variables.values()
+            if var.secret and var.source == "field"
+        )
+        return fields
+
+    def masked_fields(self, variables):
+        secrets = self.secret_fields()
+        return {
+            key: "[REDACTED]" if key in secrets else value
+            for key, value in variables.items()
+        }
+
+    def secret_values(self, variables):
+        for var in self.environment_variables.values():
+            if var.source == "static" and var.secret:
+                yield var.value
+        for field in self.secret_fields():
+            yield variables.get(field)
+
     def create_variable_files(self, input_dir, variables):
         return [file.write(input_dir, variables) for file in self.files]
 
@@ -67,7 +91,8 @@ class Input:
             env = {}
             for key, var in self.environment_variables.items():
                 if var.source == "static":
-                    env[key] = f"{var.value} (static)"
+                    value = "[REDACTED]" if var.secret else var.value
+                    env[key] = f"{value} (static)"
                 else:
                     env[key] = f"from request field '{var.fieldname}'"
             d["Environment variables"] = env

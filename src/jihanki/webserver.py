@@ -4,6 +4,7 @@ from pathlib import Path
 
 import yaml
 from rq import Queue
+from rq.utils import get_call_string
 from sanic import Sanic
 from sanic.response import json, text
 
@@ -84,10 +85,21 @@ async def enqueue_job(request):
         log.info(f"Validation failed: {validation_result}")
         return json({"error": f"Validation failed: {validation_result}"}, status=400)
 
+    # RQ otherwise builds the description from the raw request arguments.
+    description = None
+    if pipeline.input.secret_fields():
+        description = get_call_string(
+            "jihanki.worker.run_job",
+            (pipeline.input.masked_fields(request.json), pipeline),
+            {},
+            max_length=75,
+        )
+
     job = q.enqueue(
         run_job,
         request.json,
         pipeline,
+        description=description,
         # A pipeline can override the global TIMEOUT_MINUTES default
         job_timeout=pipeline.build.timeout_seconds or int(TIMEOUT_MINUTES) * 60,
     )

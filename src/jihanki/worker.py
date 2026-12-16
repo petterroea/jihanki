@@ -1,6 +1,7 @@
 import logging
 import os
 import shutil
+import traceback
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -11,12 +12,26 @@ from rq.timeouts import JobTimeoutException
 
 from jihanki.pipeline import Pipeline
 from jihanki.pipeline.output import NoArtifactsError
+from jihanki.redaction import Redactor, masked_lines
 
 logging.basicConfig(level=logging.DEBUG)
 log = logging.getLogger(__name__)
 
 RUN_UID = os.getuid()
 RUN_GID = os.getgid()
+
+
+def _mask_job_fields(record):
+    # RQ includes the original positional arguments in structured failure logs.
+    args = getattr(record, "arguments", None)
+    if isinstance(args, tuple) and len(args) == 2 and isinstance(args[1], Pipeline):
+        variables, pipeline = args
+        if pipeline.input.secret_fields():
+            record.arguments = (pipeline.input.masked_fields(variables), pipeline)
+    return True
+
+
+logging.getLogger("rq.worker").addFilter(_mask_job_fields)
 
 
 class BuildFailed(RuntimeError):
@@ -88,7 +103,9 @@ def init_volumes(job_id: str, variables, pipeline: Pipeline):
             log.exception("Could not clean up scratch directory %s", scratchdir)
 
 
-def docker_exec_run(container, pwd: str, command: str, user: str, environment=None):
+def docker_exec_run(
+    container, pwd: str, command: str, user: str, environment=None, redact=str
+):
     log.debug(f"Docker exec run: user={user} command={command}")
     api = container.client.api
     exec_id = api.exec_create(
@@ -97,17 +114,9 @@ def docker_exec_run(container, pwd: str, command: str, user: str, environment=No
     stream = api.exec_start(exec_id, stream=True)
 
     collected_lines = []
-    line_builder = ""
-    for line in stream:
-        line_builder += line.decode()
-        if "\n" in line_builder:
-            contents = line_builder.split("\n")
-            for content in contents:
-                log.debug(f"docker STDOUT/ERR: {content}")
-                collected_lines.append(content)
-            line_builder = contents[-1]
-    if line_builder:
-        collected_lines.append(line_builder)
+    for content in masked_lines(stream, redact):
+        log.debug("docker STDOUT/ERR: %s", content)
+        collected_lines.append(content)
 
     exit_code = api.exec_inspect(exec_id)["ExitCode"]
     return "\n".join(collected_lines), exit_code
@@ -122,24 +131,36 @@ def get_job_environment(pipeline: Pipeline, variables, job_id: str):
 
 def run_job(variables, pipeline):
     job = get_current_job()
+    redact = Redactor(pipeline.input.secret_values(variables))
     started_at = datetime.now(timezone.utc)
     log.info(f"Job is running, job id {job.id}")
     try:
-        _run_job(job.id, variables, pipeline, started_at)
+        _run_job(job.id, variables, pipeline, started_at, redact)
     except Exception as error:
-        log.exception("Build job %s failed", job.id)
         # Docker and destination exceptions can contain sensitive configuration.
         if isinstance(error, JobTimeoutException):
             reason = "Build exceeded its configured timeout"
         elif isinstance(error, (BuildFailed, NoArtifactsError)):
-            reason = str(error)
+            reason = redact(str(error))
         else:
             reason = type(error).__name__
         pipeline.notify_failure(job.id, reason, started_at)
+        # Preserve the original traceback unless it would expose a marked input.
+        if redact.pattern:
+            details = traceback.format_exc()
+            masked = redact(details)
+            if masked != details:
+                log.error("Build job %s failed\n%s", job.id, masked)
+                if isinstance(
+                    error, (JobTimeoutException, BuildFailed, NoArtifactsError)
+                ):
+                    raise type(error)(reason) from None
+                raise BuildFailed(reason) from None
+        log.exception("Build job %s failed", job.id)
         raise
 
 
-def _run_job(job_id, variables, pipeline, started_at):
+def _run_job(job_id, variables, pipeline, started_at, redact):
     with init_volumes(job_id, variables, pipeline) as (volumes, output_dir):
         log.info("Launching with volumes:")
         for volume in volumes:
@@ -177,8 +198,12 @@ def _run_job(job_id, variables, pipeline, started_at):
         log.debug("Creating supporting container")
         environment = get_job_environment(pipeline, variables, job_id)
 
+        visible = environment.copy()
+        for key, var in pipeline.input.environment_variables.items():
+            if var.secret:
+                visible[key] = "[REDACTED]"
         log.debug(
-            f"Creating container with volumes {volumes}, environment {environment}, user {container_user}"
+            f"Creating container with volumes {volumes}, environment {visible}, user {container_user}"
         )
 
         container = client.containers.create(
@@ -199,6 +224,7 @@ def _run_job(job_id, variables, pipeline, started_at):
                     pipeline.build.privileged_command,
                     "root",
                     environment,
+                    redact,
                 )
                 build_logs.append(output)
                 if exit_code != 0:
@@ -207,7 +233,12 @@ def _run_job(job_id, variables, pipeline, started_at):
                     )
 
             output, exit_code = docker_exec_run(
-                container, workdir, pipeline.build.command, container_user, environment
+                container,
+                workdir,
+                pipeline.build.command,
+                container_user,
+                environment,
+                redact,
             )
             build_logs.append(output)
             if exit_code != 0:
@@ -219,7 +250,9 @@ def _run_job(job_id, variables, pipeline, started_at):
                 log.exception("Could not remove the build container for job %s", job_id)
             if build_logs:
                 try:
-                    pipeline.build.persist_build_logs(job_id, "\n".join(build_logs))
+                    pipeline.build.persist_build_logs(
+                        job_id, redact("\n".join(build_logs))
+                    )
                 except OSError:
                     log.exception("Could not save build logs for job %s", job_id)
 
