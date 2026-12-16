@@ -7,14 +7,20 @@ from pathlib import Path
 
 import docker
 from rq import get_current_job
+from rq.timeouts import JobTimeoutException
 
 from jihanki.pipeline import Pipeline
+from jihanki.pipeline.output import NoArtifactsError
 
 logging.basicConfig(level=logging.DEBUG)
 log = logging.getLogger(__name__)
 
 RUN_UID = os.getuid()
 RUN_GID = os.getgid()
+
+
+class BuildFailed(RuntimeError):
+    pass
 
 
 @contextmanager
@@ -32,49 +38,54 @@ def init_volumes(job_id: str, variables, pipeline: Pipeline):
         log.warning(
             "!! Scratchdir already exists, possibly retrying a failed job. Deleting"
         )
-        scratchdir.delete()
+        shutil.rmtree(scratchdir)
     scratchdir.mkdir(parents=True)
 
-    # Some directories we always make
-    # inputs are used for variables
-    input_dir = scratchdir / "inputs"
-    # outputs is where we export from
-    output_dir = scratchdir / "out"
+    try:
+        # Some directories we always make
+        # inputs are used for variables
+        input_dir = scratchdir / "inputs"
+        # outputs is where we export from
+        output_dir = scratchdir / "out"
 
-    input_dir.mkdir()
-    output_dir.mkdir()
+        input_dir.mkdir()
+        output_dir.mkdir()
 
-    # Outputs go to a hardcoded place for now, inputs are a bit more tricky.
-    volumes = ["{}:{}".format(output_dir.absolute(), "/output")]
+        # Outputs go to a hardcoded place for now, inputs are a bit more tricky.
+        volumes = ["{}:{}".format(output_dir.absolute(), "/output")]
 
-    # Copy code files
-    code_dir: Path | None = None
-    if pipeline.build.build_material_source is not None:
-        code_dir = scratchdir / "code"
-        pipeline.build.get_code(code_dir)
-        volumes.append(f"{code_dir.absolute()!s}:{pipeline.build.workdir}")
+        # Copy code files
+        code_dir: Path | None = None
+        if pipeline.build.build_material_source is not None:
+            code_dir = scratchdir / "code"
+            pipeline.build.get_code(code_dir)
+            volumes.append(f"{code_dir.absolute()!s}:{pipeline.build.workdir}")
 
-    # Ensure permissions
-    # yolo
-    """
-    log.info(f"Chowning with user {RUN_UID}:{RUN_GID}")
-    shutil.chown(code_dir, user=RUN_UID, group=RUN_GID)
-    for root, dirs, files in os.walk(code_dir):
-        for directory in dirs:
-            shutil.chown(Path(root, directory), user=RUN_UID, group=RUN_GID)
-        for file in files:
-            shutil.chown(Path(root, file), user=RUN_UID, group=RUN_GID)
+        # Ensure permissions
+        # yolo
+        """
+        log.info(f"Chowning with user {RUN_UID}:{RUN_GID}")
+        shutil.chown(code_dir, user=RUN_UID, group=RUN_GID)
+        for root, dirs, files in os.walk(code_dir):
+            for directory in dirs:
+                shutil.chown(Path(root, directory), user=RUN_UID, group=RUN_GID)
+            for file in files:
+                shutil.chown(Path(root, file), user=RUN_UID, group=RUN_GID)
 
-    """
-    volumes.extend(pipeline.input.create_variable_files(input_dir, variables))
-    volumes.extend(pipeline.build.shared_cache)
+        """
+        volumes.extend(pipeline.input.create_variable_files(input_dir, variables))
+        volumes.extend(pipeline.build.shared_cache)
 
-    log.info("Created files")
+        log.info("Created files")
 
-    yield volumes, output_dir
-
-    log.info(f"Cleaning up scratchdir {scratchdir}")
-    shutil.rmtree(scratchdir)
+        yield volumes, output_dir
+    finally:
+        # Clean up even when the build fails or times out, so a retry starts fresh
+        log.info(f"Cleaning up scratchdir {scratchdir}")
+        try:
+            shutil.rmtree(scratchdir)
+        except OSError:
+            log.exception("Could not clean up scratch directory %s", scratchdir)
 
 
 def docker_exec_run(container, pwd: str, command: str, user: str, environment=None):
@@ -113,8 +124,23 @@ def run_job(variables, pipeline):
     job = get_current_job()
     started_at = datetime.now(timezone.utc)
     log.info(f"Job is running, job id {job.id}")
+    try:
+        _run_job(job.id, variables, pipeline, started_at)
+    except Exception as error:
+        log.exception("Build job %s failed", job.id)
+        # Docker and destination exceptions can contain sensitive configuration.
+        if isinstance(error, JobTimeoutException):
+            reason = "Build exceeded its configured timeout"
+        elif isinstance(error, (BuildFailed, NoArtifactsError)):
+            reason = str(error)
+        else:
+            reason = type(error).__name__
+        pipeline.notify_failure(job.id, reason, started_at)
+        raise
 
-    with init_volumes(job.id, variables, pipeline) as (volumes, output_dir):
+
+def _run_job(job_id, variables, pipeline, started_at):
+    with init_volumes(job_id, variables, pipeline) as (volumes, output_dir):
         log.info("Launching with volumes:")
         for volume in volumes:
             log.info(f" -> {volume}")
@@ -149,7 +175,7 @@ def run_job(variables, pipeline):
         container_user = pipeline.build.user or f"{RUN_UID}:{RUN_GID}"
 
         log.debug("Creating supporting container")
-        environment = get_job_environment(pipeline, variables, job.id)
+        environment = get_job_environment(pipeline, variables, job_id)
 
         log.debug(
             f"Creating container with volumes {volumes}, environment {environment}, user {container_user}"
@@ -163,49 +189,38 @@ def run_job(variables, pipeline):
             user=container_user,
             detach=True,
         )
-        container.start()
+        build_logs = []
+        try:
+            container.start()
+            if pipeline.build.privileged_command:
+                output, exit_code = docker_exec_run(
+                    container,
+                    workdir,
+                    pipeline.build.privileged_command,
+                    "root",
+                    environment,
+                )
+                build_logs.append(output)
+                if exit_code != 0:
+                    raise BuildFailed(
+                        f"Privileged command exited with code {exit_code}"
+                    )
 
-        build_logs = ""
-
-        if pipeline.build.privileged_command != "":
-            log.info("Starting privileged container")
             output, exit_code = docker_exec_run(
-                container,
-                workdir,
-                pipeline.build.privileged_command,
-                "root",
-                environment,
+                container, workdir, pipeline.build.command, container_user, environment
             )
-            build_logs += output
+            build_logs.append(output)
             if exit_code != 0:
-                log.error(f"Privileged command failed with exit code {exit_code}")
-                container.stop(timeout=0)
-                container.remove()
-                pipeline.build.persist_build_logs(job.id, build_logs)
-                return
-            log.info("Done running privileged container")
+                raise BuildFailed(f"Build command exited with code {exit_code}")
+        finally:
+            try:
+                container.remove(force=True)
+            except (docker.errors.DockerException, OSError):
+                log.exception("Could not remove the build container for job %s", job_id)
+            if build_logs:
+                try:
+                    pipeline.build.persist_build_logs(job_id, "\n".join(build_logs))
+                except OSError:
+                    log.exception("Could not save build logs for job %s", job_id)
 
-        log.info(
-            f"Starting normal container, running as {container_user}, running {pipeline.build.command} from {workdir}"
-        )
-        output, exit_code = docker_exec_run(
-            container, workdir, pipeline.build.command, container_user, environment
-        )
-        build_logs += output
-
-        container.stop(timeout=0)
-        container.remove()
-
-        if exit_code != 0:
-            log.error(f"Build command failed with exit code {exit_code}")
-
-        success = exit_code == 0
-
-        log.info(f"Done running build. Success: {success}")
-
-        # Persist build logs
-        pipeline.build.persist_build_logs(job.id, build_logs)
-
-        # Deliver the results
-        pipeline.deliver(job.id, success, output_dir, started_at)
-    log.info("Done")
+        pipeline.deliver(job_id, True, output_dir, started_at)

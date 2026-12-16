@@ -299,18 +299,17 @@ def test_webhook_notification_supports_headers(monkeypatch):
             "headers_from_env": {"X-Webhook-Token": "TEST_WEBHOOK_TOKEN"},
         }
     )
-    handler.notify(
+    handler.notify_failure(
         "job-123",
-        False,
-        {"job-123/out.bin": "abc123"},
-        {},
+        "Build command exited with code 2",
         datetime(2026, 4, 20, 12, 0, 0, tzinfo=timezone.utc),
     )
 
     assert queued["url"] == "https://example.com/hook"
     assert queued["payload"]["job_id"] == "job-123"
     assert queued["payload"]["success"] is False
-    assert queued["payload"]["files"] == {"job-123/out.bin": "abc123"}
+    assert queued["payload"]["files"] == {}
+    assert queued["payload"]["error"] == "Build command exited with code 2"
     assert queued["payload"]["started_at"] == "2026-04-20T12:00:00Z"
     assert queued["payload"]["completed_at"] == "2026-04-20T12:00:05Z"
     assert queued["payload"]["duration_seconds"] == 5.0

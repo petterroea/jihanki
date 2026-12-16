@@ -16,6 +16,9 @@ class NotificationHandler:
     ) -> None:
         raise RuntimeError("Not implemented")
 
+    def notify_failure(self, job_id: str, reason: str, started_at):
+        self.notify(job_id, False, {}, None, started_at)
+
 
 def send_webhook_async(url, payload, headers=None):
     response = requests.post(url, json=payload, headers=headers)
@@ -70,8 +73,18 @@ class WebhookNotificationHandler(NotificationHandler):
         for header_name, env_name in options.get("headers_from_env", {}).items():
             self.headers[header_name] = os.environ[env_name]
 
+    def notify_failure(self, job_id: str, reason: str, started_at):
+        self.notify(job_id, False, {}, None, started_at, error=reason)
+
     def notify(
-        self, job_id: str, success: bool, files, destination_metadata, started_at=None
+        self,
+        job_id: str,
+        success: bool,
+        files,
+        destination_metadata,
+        started_at=None,
+        *,
+        error: str | None = None,
     ):
         from jihanki.redis import redis_connection
 
@@ -83,6 +96,8 @@ class WebhookNotificationHandler(NotificationHandler):
             "files": files,
             "completed_at": utc_iso(completed_at),
         }
+        if error is not None:
+            payload["error"] = error
         if started_at is not None:
             payload["started_at"] = utc_iso(started_at)
             payload["duration_seconds"] = (

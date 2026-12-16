@@ -10,6 +10,7 @@ build:
   workdir: /var/runner               # optional, default: /var/runner
   regcred_directory: /regcred/config.json  # optional
   persist_build_logs_to: /var/log/builds  # optional
+  timeout_seconds: 1200                  # optional
   build-material:                    # optional, default: none
     source: filesystem
     options:
@@ -31,6 +32,7 @@ output:
 | `workdir` | string | No | `/var/runner` | Working directory inside the container where build material is mounted |
 | `regcred_directory` | string | No | `""` | Path to Docker registry credentials file. If set, Bob logs in before pulling the image |
 | `persist_build_logs_to` | string | No | | Directory to write build logs to. Log files are named `<datetime>-<job_id>.log`. The directory is created if it doesn't exist |
+| `timeout_seconds` | positive integer | No | `TIMEOUT_MINUTES` env (5 minutes) | Maximum runtime of a queued build job in seconds. Overrides the global `TIMEOUT_MINUTES` environment variable for this pipeline |
 
 ## build-material
 

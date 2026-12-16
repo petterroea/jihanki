@@ -18,6 +18,16 @@ def test_minimal_build():
     assert b.regcred_directory == ""
     assert b.build_material_source is None
     assert b.shared_cache == []
+    assert b.timeout_seconds is None
+
+
+def test_configured_job_timeout():
+    schema = BuildSchema(
+        command="./build.sh", container="builder:1.0", timeout_seconds=1200
+    )
+    assert Build(schema, Path("/")).timeout_seconds == 1200
+    with pytest.raises(ValidationError):
+        BuildSchema(command="./build.sh", container="builder:1.0", timeout_seconds=0)
 
 
 def test_all_fields():

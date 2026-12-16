@@ -27,6 +27,7 @@ class BuildSchema(BaseModel):
     )
     shared_cache: list[str] = []
     persist_build_logs_to: str | None = None
+    timeout_seconds: int | None = Field(default=None, gt=0)
 
 
 class EnvVarSchema(BaseModel):

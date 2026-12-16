@@ -85,6 +85,10 @@ async def enqueue_job(request):
         return json({"error": f"Validation failed: {validation_result}"}, status=400)
 
     job = q.enqueue(
-        run_job, request.json, pipeline, job_timeout=int(TIMEOUT_MINUTES) * 60
-    )  # Job needs to be done in 4 minutes
+        run_job,
+        request.json,
+        pipeline,
+        # A pipeline can override the global TIMEOUT_MINUTES default
+        job_timeout=pipeline.build.timeout_seconds or int(TIMEOUT_MINUTES) * 60,
+    )
     return json({"job_id": job.id})

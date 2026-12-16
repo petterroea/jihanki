@@ -87,10 +87,11 @@ Posts a message to a Discord webhook.
 
 Posts job results as JSON to an HTTP endpoint.
 
-The payload contains `job_id`, `files`, `started_at`, `completed_at`, and
-`duration_seconds`. `started_at` is captured when the worker starts running the
+The payload contains `job_id`, `success`, `files`, `started_at`, `completed_at`,
+and `duration_seconds`. A failed job sends `success: false`, an empty `files`
+map, and an `error` summary. `started_at` is captured when the worker starts running the
 job, while `completed_at` is captured after Jihanki finishes delivering that
-job's artifacts. Receivers should use these fields instead of webhook arrival
+job's artifacts or handling a failure. Receivers should use these fields instead of webhook arrival
 time when calculating durations.
 
 | Option | Type | Description |

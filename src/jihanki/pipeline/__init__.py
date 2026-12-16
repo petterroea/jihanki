@@ -40,6 +40,16 @@ class Pipeline:
         for output in self.output_configs:
             output.deliver(job_id, success, output_dir, started_at)
 
+    def notify_failure(self, job_id: str, reason: str, started_at):
+        for output in self.output_configs:
+            if output.notification_handler:
+                try:
+                    output.notification_handler.notify_failure(
+                        job_id, reason, started_at
+                    )
+                except Exception:
+                    log.exception("Could not report failure for job %s", job_id)
+
     def get_env_variables(self, variables):
         return self.input.get_env_variables(variables)
 

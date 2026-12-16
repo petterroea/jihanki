@@ -17,6 +17,7 @@ class Build:
         self.workdir = schema.workdir
         self.regcred_directory = schema.regcred_directory
         self.shared_cache = schema.shared_cache
+        self.timeout_seconds = schema.timeout_seconds
         self.persist_build_logs_to = None
         if schema.persist_build_logs_to:
             self.persist_build_logs_to = Path(schema.persist_build_logs_to)
