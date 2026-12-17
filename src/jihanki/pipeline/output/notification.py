@@ -1,9 +1,14 @@
 import logging
 import os
+import re
 from datetime import datetime, timezone
+from urllib.parse import urlsplit
 
 import requests
 from rq import Queue
+from rq.utils import get_call_string
+
+from jihanki.redaction import Redactor
 
 log = logging.getLogger(__name__)
 
@@ -20,11 +25,81 @@ class NotificationHandler:
         self.notify(job_id, False, {}, None, started_at)
 
 
-def send_webhook_async(url, payload, headers=None):
-    response = requests.post(url, json=payload, headers=headers)
+def webhook_log_url(url, discord=False):
+    if discord or re.match(
+        r"https?://(?:[\w-]+\.)*discord(?:app)?\.com(?::\d+)?/api/(?:v\d+/)?webhooks/",
+        url,
+        re.IGNORECASE,
+    ):
+        return "[REDACTED]"
+    return url
+
+
+def _log_args(url, payload, headers=None, *, discord=False):
+    visible = {name: "[REDACTED]" for name in headers} if headers else None
+    return webhook_log_url(url, discord), payload, visible
+
+
+def _mask_webhook_fields(record):
+    # RQ includes the original arguments in structured failure logs.
+    if getattr(record, "func", None) == f"{__name__}.send_webhook_async":
+        record.arguments = _log_args(*record.arguments, **record.kwargs)
+        record.kwargs = {}
+    return True
+
+
+logging.getLogger("rq.worker").addFilter(_mask_webhook_fields)
+
+
+def _enqueue_webhook(url, payload, headers=None, *, discord=False):
+    from jihanki.redis import redis_connection
+
+    options = {"discord": True} if discord else {}
+    visible = _log_args(url, payload, headers, **options)
+    if headers or visible[0] != url:
+        options["description"] = get_call_string(
+            f"{__name__}.send_webhook_async", visible, {}, max_length=75
+        )
+    Queue(connection=redis_connection).enqueue(
+        send_webhook_async, url, payload, headers, at_front=True, **options
+    )
+
+
+def send_webhook_async(url, payload, headers=None, *, discord=False):
+    visible_url = webhook_log_url(url, discord)
+    secrets = list((headers or {}).values())
+    if visible_url != url:
+        path = urlsplit(url).path.rstrip("/")
+        secrets.extend([url, path, path.rsplit("/", 1)[-1]])
+    redact = Redactor(secrets)
+
+    # urllib3 logs the request path at DEBUG, including Discord's token.
+    def mask_path(record):
+        message = record.getMessage()
+        masked = redact(message)
+        if masked != message:
+            record.msg, record.args = masked, ()
+        return True
+
+    http_log = logging.getLogger("urllib3.connectionpool")
+    if visible_url != url:
+        http_log.addFilter(mask_path)
+    try:
+        response = requests.post(url, json=payload, headers=headers)
+    except requests.exceptions.InvalidHeader:
+        raise requests.exceptions.InvalidHeader("Invalid webhook header") from None
+    except requests.RequestException as exc:
+        if redact(str(exc)) != str(exc):
+            raise requests.RequestException(redact(str(exc))) from None
+        raise
+    finally:
+        http_log.removeFilter(mask_path)
     if not response.ok:
         log.error(
-            "Webhook to %s returned %s: %s", url, response.status_code, response.text
+            "Webhook to %s returned %s: %s",
+            visible_url,
+            response.status_code,
+            redact(response.text),
         )
     else:
         log.info(f"Webhook response was OK: HTTP {response.status_code}")
@@ -45,17 +120,13 @@ class DiscordNotificationHandler(NotificationHandler):
     def notify(
         self, job_id: str, success: bool, files, destination_metadata, started_at=None
     ):
-        from jihanki.redis import redis_connection
-
-        q = Queue(connection=redis_connection)
-        q.enqueue(
-            send_webhook_async,
+        _enqueue_webhook(
             self.webhook,
             {
                 "name": "Jihanki",
                 "content": f"Jihanki finished building job {job_id}",
             },
-            at_front=True,
+            discord=True,
         )
 
 
@@ -86,9 +157,6 @@ class WebhookNotificationHandler(NotificationHandler):
         *,
         error: str | None = None,
     ):
-        from jihanki.redis import redis_connection
-
-        q = Queue(connection=redis_connection)
         completed_at = utc_now()
         payload = {
             "job_id": job_id,
@@ -103,13 +171,7 @@ class WebhookNotificationHandler(NotificationHandler):
             payload["duration_seconds"] = (
                 completed_at - started_at.astimezone(timezone.utc)
             ).total_seconds()
-        q.enqueue(
-            send_webhook_async,
-            self.url,
-            payload,
-            self.headers or None,
-            at_front=True,
-        )
+        _enqueue_webhook(self.url, payload, self.headers or None)
 
 
 class CliNotificationHandler(NotificationHandler):
