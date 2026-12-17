@@ -9,6 +9,7 @@ from .notification import (
     CliNotificationHandler,
     DiscordNotificationHandler,
     WebhookNotificationHandler,
+    webhook_log_url,
 )
 from .packager import CopyPackager, ZipPackager
 
@@ -84,7 +85,9 @@ class Output:
             if isinstance(self.notification_handler, DiscordNotificationHandler):
                 d["Notification"] = "Discord webhook"
             elif isinstance(self.notification_handler, WebhookNotificationHandler):
-                d["Notification"] = f"Webhook to {self.notification_handler.url}"
+                d["Notification"] = (
+                    f"Webhook to {webhook_log_url(self.notification_handler.url)}"
+                )
             elif isinstance(self.notification_handler, CliNotificationHandler):
                 d["Notification"] = "CLI (stdout)"
         else:

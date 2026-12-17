@@ -1,7 +1,10 @@
+import logging
 import stat
 from datetime import datetime, timezone
+from unittest.mock import Mock
 
 import pytest
+import requests
 from pydantic import ValidationError
 
 from jihanki.pipeline.output import NoArtifactsError, Output
@@ -13,6 +16,7 @@ from jihanki.pipeline.output.notification import (
     CliNotificationHandler,
     DiscordNotificationHandler,
     WebhookNotificationHandler,
+    send_webhook_async,
 )
 from jihanki.pipeline.output.packager import CopyPackager, ZipPackager
 from jihanki.pipeline.schema import OutputSchema
@@ -317,7 +321,72 @@ def test_webhook_notification_supports_headers(monkeypatch):
         "Content-Type": "application/json",
         "X-Webhook-Token": "secret-token",
     }
-    assert queued["kwargs"] == {"at_front": True}
+    assert queued["kwargs"]["at_front"] is True
+    description = queued["kwargs"]["description"]
+    assert queued["url"] in description and "job-123" in description
+    assert "X-Webhook-Token" in description and "[REDACTED]" in description
+    assert "secret-token" not in description
+
+
+def test_discord_webhook_logs(monkeypatch, caplog):
+    queue = Mock()
+    monkeypatch.setattr("jihanki.pipeline.output.notification.Queue", queue)
+    url = "https://discord.com/api/webhooks/123/discord-token"
+    DiscordNotificationHandler({"webhook": url}).notify("job-123", True, {}, None)
+    args, kwargs = queue.return_value.enqueue.call_args
+    assert args[1] == url
+    assert "discord-token" not in kwargs["description"]
+    assert "job-123" in kwargs["description"]
+
+    def post(url, **kwargs):
+        logging.getLogger("urllib3.connectionpool").debug("POST %s", url)
+        raise requests.ConnectionError("Bad URL /api/webhooks/123/discord-token")
+
+    caplog.set_level(logging.DEBUG)
+    monkeypatch.setattr(requests, "post", post)
+    with pytest.raises(requests.RequestException) as exc:
+        args[0](*args[1:], discord=kwargs["discord"])
+    assert "discord-token" not in caplog.text + str(exc.value)
+    assert "POST [REDACTED]" in caplog.text
+    generic = _make_output(
+        {"notify": {"destination": "webhook", "options": {"url": url}}}
+    )
+    assert "discord-token" not in str(generic.dictify())
+
+
+def test_webhook_failure_logs_hide_headers(monkeypatch, caplog):
+    url = "https://example.com/hook"
+    headers = {"X-Webhook-Token": "secret-token"}
+    args = (url, {"job_id": "job-123"}, headers)
+    post = Mock(
+        return_value=Mock(ok=False, status_code=403, text="denied: secret-token")
+    )
+    monkeypatch.setattr(requests, "post", post)
+    send_webhook_async(*args)
+    post.assert_called_once_with(url, json=args[1], headers=headers)
+    assert f"Webhook to {url} returned 403: denied: [REDACTED]" in caplog.text
+    assert "secret-token" not in caplog.text
+
+    post.side_effect = requests.exceptions.InvalidHeader("secret-token")
+    with pytest.raises(
+        requests.exceptions.InvalidHeader, match="^Invalid webhook header$"
+    ):
+        send_webhook_async(*args)
+
+    logging.getLogger("rq.worker").error(
+        "job failed",
+        extra={
+            "func": f"{send_webhook_async.__module__}.send_webhook_async",
+            "arguments": args,
+            "kwargs": {},
+        },
+    )
+    assert caplog.records[-1].arguments == (
+        url,
+        args[1],
+        {"X-Webhook-Token": "[REDACTED]"},
+    )
+    assert headers["X-Webhook-Token"] == "secret-token"
 
 
 def test_cli_notification():
