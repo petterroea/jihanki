@@ -1,7 +1,9 @@
 import stat
 from datetime import datetime, timezone
+from unittest.mock import Mock
 
 import pytest
+import requests
 from pydantic import ValidationError
 
 from jihanki.pipeline.output import NoArtifactsError, Output
@@ -13,6 +15,7 @@ from jihanki.pipeline.output.notification import (
     CliNotificationHandler,
     DiscordNotificationHandler,
     WebhookNotificationHandler,
+    send_webhook_async,
 )
 from jihanki.pipeline.output.packager import CopyPackager, ZipPackager
 from jihanki.pipeline.schema import OutputSchema
@@ -198,6 +201,16 @@ def test_discord_notification():
     assert isinstance(o.notification_handler, DiscordNotificationHandler)
 
 
+def test_discord_webhook_description(monkeypatch):
+    queue = Mock()
+    monkeypatch.setattr("jihanki.pipeline.output.notification.Queue", queue)
+    url = "https://discord.com/api/webhooks/123/token"
+    DiscordNotificationHandler({"webhook": url}).notify("job-123", True, {}, None)
+    args, kwargs = queue.return_value.enqueue.call_args
+    assert args[1] == url
+    assert kwargs["description"] == "Discord webhook for build job-123"
+
+
 def test_webhook_notification_url():
     o = _make_output(
         {
@@ -265,7 +278,10 @@ def test_webhook_notification_serializes_paths(monkeypatch):
     assert queued["payload"]["completed_at"] == "2026-04-20T12:00:05Z"
     assert queued["payload"]["duration_seconds"] == 5.0
     assert queued["headers"] is None
-    assert queued["kwargs"] == {"at_front": True}
+    assert queued["kwargs"] == {
+        "at_front": True,
+        "description": "Webhook for build job-123",
+    }
 
 
 def test_webhook_notification_supports_headers(monkeypatch):
@@ -317,7 +333,23 @@ def test_webhook_notification_supports_headers(monkeypatch):
         "Content-Type": "application/json",
         "X-Webhook-Token": "secret-token",
     }
-    assert queued["kwargs"] == {"at_front": True}
+    assert queued["kwargs"] == {
+        "at_front": True,
+        "description": "Webhook for build job-123",
+    }
+
+
+def test_webhook_failure_logs(monkeypatch, caplog):
+    post = Mock(return_value=Mock(ok=False, status_code=403, text="denied: secret"))
+    monkeypatch.setattr(requests, "post", post)
+    send_webhook_async("https://example.com/secret", {})
+    assert "403" in caplog.text
+    assert "secret" not in caplog.text
+
+    post.side_effect = requests.ConnectionError("Bad URL /secret")
+    with pytest.raises(requests.RequestException) as exc:
+        send_webhook_async("https://example.com/secret", {})
+    assert "secret" not in str(exc.value)
 
 
 def test_cli_notification():

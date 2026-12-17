@@ -84,7 +84,7 @@ class Output:
             if isinstance(self.notification_handler, DiscordNotificationHandler):
                 d["Notification"] = "Discord webhook"
             elif isinstance(self.notification_handler, WebhookNotificationHandler):
-                d["Notification"] = f"Webhook to {self.notification_handler.url}"
+                d["Notification"] = "Webhook"
             elif isinstance(self.notification_handler, CliNotificationHandler):
                 d["Notification"] = "CLI (stdout)"
         else:
