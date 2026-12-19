@@ -131,8 +131,11 @@ class Output:
             if self.notification_handler:
                 file_checksums = {}
                 for p in result_files:
-                    sha256 = hashlib.sha256(p.read_bytes()).hexdigest()
-                    file_checksums[str(p.relative_to(tmpdir))] = sha256
+                    sha256 = hashlib.sha256()
+                    with p.open("rb") as artifact:
+                        while chunk := artifact.read(1024 * 1024):
+                            sha256.update(chunk)
+                    file_checksums[str(p.relative_to(tmpdir))] = sha256.hexdigest()
                 self.notification_handler.notify(
                     job_id, success, file_checksums, metadata, started_at
                 )
