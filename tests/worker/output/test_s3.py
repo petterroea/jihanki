@@ -12,44 +12,75 @@ from jihanki.pipeline.output import Output, destination
 from jihanki.pipeline.schema import OutputSchema
 
 
-def make_output(packager="copy", **options):
-    return Output(
+def _make_output(packager="copy", **options):
+    output = Output(
         OutputSchema(
             patterns=["*"],
             packager=packager,
-            destination={"provider": "s3", "options": options},
+            destination={"provider": "s3", "options": {"bucket": "builds", **options}},
             notify={"destination": "none"},
         )
     )
+    output.notification_handler = Mock()
+    return output
 
 
-def test_bucket_required():
-    with pytest.raises(ValueError, match="bucket"):
-        make_output()
-
-
-@pytest.mark.parametrize("packager", ["copy", "zip"])
-@mock_aws
-def test_upload(tmp_path, packager):
+def _prepare_upload(tmp_path, packager):
     s3 = boto3.resource("s3", region_name="us-east-1")
     bucket = s3.create_bucket(Bucket="builds")
-    output = make_output(packager, bucket="builds")
-    output.notification_handler = Mock()
-    files = {"one": b"abc", "two": b"def"}
-    for name, data in files.items():
-        (tmp_path / name).write_bytes(data)
+    (tmp_path / "one").write_bytes(b"abc")
+    (tmp_path / "two").write_bytes(b"def")
+    return _make_output(packager=packager), bucket
+
+
+def _mock_uploads(monkeypatch):
+    factory = Mock()
+    monkeypatch.setattr(boto3, "client", factory)
+    waits = []
+    monkeypatch.setattr(destination, "monotonic", lambda: sum(waits))
+    monkeypatch.setattr(destination, "sleep", waits.append)
+    return factory.return_value.put_object, waits
+
+
+@mock_aws
+def test_copy_upload(tmp_path):
+    """Ensures copy stores each file under the job ID with its original contents."""
+    output, bucket = _prepare_upload(tmp_path, "copy")
 
     output.deliver("job", True, tmp_path)
 
     uploaded = {obj.key: obj.get()["Body"].read() for obj in bucket.objects.all()}
-    if packager == "copy":
-        assert uploaded == {f"job/{name}": data for name, data in files.items()}
-    else:
-        assert set(uploaded) == {"job.zip"}
-        with ZipFile(BytesIO(uploaded["job.zip"])) as archive:
-            assert {name: archive.read(name) for name in archive.namelist()} == files
+    assert uploaded == {"job/one": b"abc", "job/two": b"def"}
 
-    hashes = {key: hashlib.sha256(data).hexdigest() for key, data in uploaded.items()}
+
+@mock_aws
+def test_zip_upload(tmp_path):
+    """Ensures ZIP delivery stores all files in a single archive named for the job."""
+    output, bucket = _prepare_upload(tmp_path, "zip")
+
+    output.deliver("job", True, tmp_path)
+
+    assert [obj.key for obj in bucket.objects.all()] == ["job.zip"]
+
+    body = bucket.Object("job.zip").get()["Body"].read()
+    with ZipFile(BytesIO(body)) as archive:
+        assert sorted(archive.namelist()) == ["one", "two"]
+        assert archive.read("one") == b"abc"
+        assert archive.read("two") == b"def"
+
+
+@pytest.mark.parametrize("packager", ["copy", "zip"])
+@mock_aws
+def test_notification_checksums(tmp_path, packager):
+    """Ensures the success notification reports checksums of the uploaded objects."""
+    output, bucket = _prepare_upload(tmp_path, packager)
+
+    output.deliver("job", True, tmp_path)
+
+    hashes = {
+        obj.key: hashlib.sha256(obj.get()["Body"].read()).hexdigest()
+        for obj in bucket.objects.all()
+    }
     output.notification_handler.notify.assert_called_once_with(
         "job", True, hashes, None, None
     )
@@ -57,89 +88,119 @@ def test_upload(tmp_path, packager):
 
 @mock_aws
 def test_missing_bucket(tmp_path):
-    output = make_output(bucket="missing")
-    assert output.dictify()["Destination"] == "S3 bucket missing"
-    output.notification_handler = Mock()
+    """Ensures delivery to a nonexistent bucket fails without reporting success."""
+    output = _make_output(bucket="missing")
     (tmp_path / "image.bin").write_bytes(b"abc")
 
     with pytest.raises(ClientError, match="NoSuchBucket"):
         output.deliver("job", True, tmp_path)
+
     output.notification_handler.notify.assert_not_called()
 
 
 def test_missing_etag_prevents_success_notification(monkeypatch, tmp_path):
-    # A misrouted PUT can return HTTP 200 with an HTML page and no ETag.
-    client = Mock()
-    client.put_object.return_value = {"ResponseMetadata": {"HTTPStatusCode": 200}}
-    monkeypatch.setattr(boto3, "client", Mock(return_value=client))
-    output = make_output(bucket="builds")
-    output.notification_handler = Mock()
+    """Ensures an HTTP 200 response without an ETag cannot trigger a success notification."""
+    # A misrouted PUT can return an HTML page instead of storing the artifact.
+    put, _ = _mock_uploads(monkeypatch)
+    put.return_value = {"ResponseMetadata": {"HTTPStatusCode": 200}}
+    output = _make_output()
     (tmp_path / "file").write_bytes(b"abc")
+
     with pytest.raises(RuntimeError, match="ETag"):
         output.deliver("job", True, tmp_path)
+
     output.notification_handler.notify.assert_not_called()
 
 
-@pytest.mark.parametrize("seconds", [-1, True, "60", 1.5])
-def test_invalid_retry_window(seconds):
-    with pytest.raises(ValueError, match="retry_seconds"):
-        make_output(bucket="fw", retry_seconds=seconds)
-
-
-def http_error(status):
-    return ClientError({"ResponseMetadata": {"HTTPStatusCode": status}}, "PutObject")
-
-
-@pytest.fixture
-def s3_clock(monkeypatch):
-    client = Mock()
-    factory = Mock(return_value=client)
+@pytest.mark.parametrize(
+    "seconds, expected", [(0, None), (60, {"total_max_attempts": 1})]
+)
+def test_sdk_retry_policy(monkeypatch, tmp_path, seconds, expected):
+    """Ensures only one retry policy is active for each upload."""
+    factory = Mock()
+    factory.return_value.put_object.return_value = {"ETag": "etag"}
     monkeypatch.setattr(boto3, "client", factory)
-    waits = []
-    monkeypatch.setattr(destination, "monotonic", lambda: sum(waits))
-    monkeypatch.setattr(destination, "sleep", waits.append)
-    return factory, client, waits
+    output = _make_output(retry_seconds=seconds)
+    (tmp_path / "file").write_bytes(b"abc")
+
+    output.deliver("job", True, tmp_path)
+
+    assert factory.call_args.kwargs["config"].retries == expected
 
 
-def test_retries_only_failed_file_from_start(s3_clock, tmp_path):
-    factory, client, waits = s3_clock
-    output = make_output(bucket="fw", retry_seconds=11)
-    output.notification_handler = Mock()
+def test_retries_only_failed_file_from_start(monkeypatch, tmp_path):
+    """Ensures retrying a timed-out file starts from byte zero and skips completed files."""
+    put, waits = _mock_uploads(monkeypatch)
+    output = _make_output(retry_seconds=11)
     (tmp_path / "a").write_bytes(b"first")
     (tmp_path / "b").write_bytes(b"second")
     attempts = []
 
-    def put(*, Bucket, Key, Body):
+    def timeout_on_second_file(*, Bucket, Key, Body):
         output.notification_handler.notify.assert_not_called()
         attempts.append((Key, Body.read()))
-        if len(attempts) in (1, 3):
-            raise http_error(502)
-        if len(attempts) == 4:
+        if len(attempts) == 2:
             raise ReadTimeoutError(endpoint_url="https://example.org")
         return {"ETag": "etag"}
 
-    client.put_object.side_effect = put
+    put.side_effect = timeout_on_second_file
+
     output.deliver("job", True, tmp_path)
-    assert attempts == [("job/a", b"first")] * 2 + [("job/b", b"second")] * 3
-    assert waits == [5, 5, 5]
-    assert factory.call_args.kwargs["config"].retries == {"total_max_attempts": 1}
+
+    assert attempts == [("job/a", b"first"), ("job/b", b"second"), ("job/b", b"second")]
+    assert waits == [5]
     output.notification_handler.notify.assert_called_once()
 
 
-@pytest.mark.parametrize(
-    "status, seconds, attempts",
-    [(503, 60, 12), (502, 0, 1), (403, 60, 1), (409, 60, 1)],
-)
-def test_retry_limits(s3_clock, tmp_path, status, seconds, attempts):
-    factory, client, waits = s3_clock
-    output = make_output(bucket="fw", retry_seconds=seconds)
-    output.notification_handler = Mock()
+def test_each_file_gets_its_own_retry_window(monkeypatch, tmp_path):
+    """Ensures time spent retrying one file does not shorten the next file's window."""
+    put, waits = _mock_uploads(monkeypatch)
+    output = _make_output(retry_seconds=6)
+    (tmp_path / "a").write_bytes(b"first")
+    (tmp_path / "b").write_bytes(b"second")
+    error = ClientError({"ResponseMetadata": {"HTTPStatusCode": 502}}, "PutObject")
+    put.side_effect = [error, {"ETag": "a"}, error, {"ETag": "b"}]
+
+    output.deliver("job", True, tmp_path)
+
+    # Did both files get a retry even though the total wait exceeded six seconds?
+    assert waits == [5, 5]
+
+    keys = [call.kwargs["Key"] for call in put.call_args_list]
+    assert keys == ["job/a", "job/a", "job/b", "job/b"]
+
+
+@pytest.mark.parametrize("seconds, attempts", [(0, 1), (60, 12)])
+def test_retry_window_expires(monkeypatch, tmp_path, seconds, attempts):
+    """Ensures the worker never starts a retry at or after the deadline."""
+    put, waits = _mock_uploads(monkeypatch)
+    put.side_effect = ClientError(
+        {"ResponseMetadata": {"HTTPStatusCode": 503}}, "PutObject"
+    )
+    output = _make_output(retry_seconds=seconds)
     (tmp_path / "firmware").write_bytes(b"abc")
-    client.put_object.side_effect = http_error(status)
+
     with pytest.raises(ClientError):
         output.deliver("job", True, tmp_path)
-    assert client.put_object.call_count == attempts
+
+    assert put.call_count == attempts
     assert waits == [5] * (attempts - 1)
     output.notification_handler.notify.assert_not_called()
-    if not seconds:
-        assert factory.call_args.kwargs["config"].retries is None
+
+
+@pytest.mark.parametrize("status", [403, 409])
+def test_permanent_error_fails_immediately(monkeypatch, tmp_path, status):
+    """Ensures a permanent S3 error fails delivery without waiting or retrying."""
+    put, waits = _mock_uploads(monkeypatch)
+    put.side_effect = ClientError(
+        {"ResponseMetadata": {"HTTPStatusCode": status}}, "PutObject"
+    )
+    output = _make_output(retry_seconds=60)
+    (tmp_path / "firmware").write_bytes(b"abc")
+
+    with pytest.raises(ClientError):
+        output.deliver("job", True, tmp_path)
+
+    put.assert_called_once()
+    assert waits == []
+    output.notification_handler.notify.assert_not_called()

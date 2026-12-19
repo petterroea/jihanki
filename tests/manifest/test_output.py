@@ -180,7 +180,32 @@ def test_redis_destination_defaults():
     assert handler.expiry == 86400
 
 
+def test_s3_destination_description():
+    """Ensures the pipeline summary identifies the configured S3 bucket."""
+    output = _make_output(
+        {"destination": {"provider": "s3", "options": {"bucket": "builds"}}}
+    )
+
+    assert output.dictify()["Destination"] == "S3 bucket builds"
+
+
+def test_s3_bucket_required():
+    """Ensures an S3 destination requires a bucket name."""
+    with pytest.raises(ValueError, match="bucket"):
+        _make_output({"destination": {"provider": "s3", "options": {}}})
+
+
+@pytest.mark.parametrize("seconds", [-1, True, "60", 1.5])
+def test_invalid_s3_retry_window(seconds):
+    """Ensures S3 retry windows accept only non-negative integers."""
+    options = {"bucket": "builds", "retry_seconds": seconds}
+
+    with pytest.raises(ValueError, match="retry_seconds"):
+        _make_output({"destination": {"provider": "s3", "options": options}})
+
+
 def test_invalid_destination_provider():
+    """Ensures the manifest rejects unknown destination providers."""
     with pytest.raises(ValidationError):
         _make_output(
             {
