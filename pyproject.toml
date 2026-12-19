@@ -13,6 +13,7 @@ classifiers = [
     "Programming Language :: Python :: 3",
 ]
 dependencies = [
+    "boto3>=1.36",
     "sanic",
     "rq",
     "pyyaml",
@@ -24,6 +25,7 @@ dynamic = ["version"]
 [project.optional-dependencies]
 
 dev = [
+    "moto[s3]>=5",
     "pytest",
     "ruff==0.17.6"
 ]

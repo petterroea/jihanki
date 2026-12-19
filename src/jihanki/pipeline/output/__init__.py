@@ -4,7 +4,11 @@ import logging
 import tempfile
 from pathlib import Path
 
-from .destination import FilesystemDestinationHandler, RedisDestinationHandler
+from .destination import (
+    FilesystemDestinationHandler,
+    RedisDestinationHandler,
+    S3DestinationHandler,
+)
 from .notification import (
     CliNotificationHandler,
     DiscordNotificationHandler,
@@ -39,7 +43,7 @@ class Output:
 
     Coordinates packaging, destination delivery, and notifications for build artifacts
     based on manifest configuration. Supports multiple packaging formats (zip, copy)
-    and destination types (Redis, filesystem).
+    and destination types (Redis, filesystem, S3).
     """
 
     def __init__(self, schema):
@@ -54,6 +58,8 @@ class Output:
         match dest.provider:
             case "redis":
                 self.destination_handler = RedisDestinationHandler(dest.options)
+            case "s3":
+                self.destination_handler = S3DestinationHandler(dest.options)
             case "filesystem":
                 self.destination_handler = FilesystemDestinationHandler(dest.options)
 
@@ -75,6 +81,8 @@ class Output:
         }
         if isinstance(self.destination_handler, FilesystemDestinationHandler):
             d["Destination"] = f"Filesystem at {self.destination_handler.location}"
+        elif isinstance(self.destination_handler, S3DestinationHandler):
+            d["Destination"] = f"S3 bucket {self.destination_handler.bucket}"
         elif isinstance(self.destination_handler, RedisDestinationHandler):
             d["Destination"] = (
                 f"Redis with key prefix '{self.destination_handler.prefix}' (expires in {self.destination_handler.expiry}s)"

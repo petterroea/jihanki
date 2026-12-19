@@ -184,7 +184,7 @@ def test_invalid_destination_provider():
     with pytest.raises(ValidationError):
         _make_output(
             {
-                "destination": {"provider": "s3", "options": {}},
+                "destination": {"provider": "unknown", "options": {}},
             }
         )
 

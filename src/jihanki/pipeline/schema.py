@@ -49,7 +49,7 @@ class InputSchema(BaseModel):
 
 
 class DestinationSchema(BaseModel):
-    provider: Literal["redis", "filesystem"]
+    provider: Literal["redis", "filesystem", "s3"]
     options: dict = {}
 
 

@@ -48,7 +48,7 @@ The packager is what collects the files found earlier using patterns from the co
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `provider` | string | Yes | Destination type: `filesystem` or `redis` |
+| `provider` | string | Yes | Destination type: `filesystem`, `redis` or `s3` |
 | `options` | map | Yes | Provider-specific options |
 
 ### `filesystem` provider
@@ -67,6 +67,30 @@ Stores a single packaged file in Redis as binary data.
 |--------|------|----------|---------|-------------|
 | `key_prefix` | string | No | `""` | Prefix prepended to the job ID to form the Redis key |
 | `expiry_seconds` | int | No | `86400` | TTL for the Redis key in seconds |
+
+### `s3` provider
+
+Uploads packaged files to S3 using `PutObject`. The `copy` packager writes
+`<job-id>/<filename>` and `zip` writes `<job-id>.zip`.
+
+```yaml
+destination:
+  provider: s3
+  options:
+    bucket: builds
+    endpoint: https://storage.example.com/uploads
+    retry_seconds: 60
+```
+
+Only `bucket` is required. Boto3 resolves the region and credentials on the
+worker. Grant it `s3:PutObject` on the destination. Set `region` to override
+the default. Custom endpoints use path-style addressing and support URL prefixes.
+
+By default, Boto3 handles retries. A positive `retry_seconds` replaces that
+policy with a per-file window starting at the first attempt. The worker retries
+only the failed file every five seconds after connection errors, timeouts or
+HTTP 408, 429, 500, 502, 503 or 504. The window limits new attempts. The job
+timeout covers all uploads. If delivery fails, completed uploads remain in S3.
 
 ## notify
 
