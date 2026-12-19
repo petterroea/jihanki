@@ -1,6 +1,9 @@
+import hashlib
 import stat
 from datetime import datetime, timezone
-from unittest.mock import Mock
+from io import FileIO
+from pathlib import Path
+from unittest.mock import Mock, patch
 
 import pytest
 import requests
@@ -91,6 +94,33 @@ def test_deliver_does_not_deliver_files_when_build_failed(tmp_path):
     o.deliver("job-123", False, build_dir)
 
     assert not (tmp_path / "delivered").exists()
+
+
+def test_notification_streams_artifact_checksum(tmp_path):
+    """Ensures notification checksums cover the full artifact in reads of at most 1 MiB."""
+    max_read = 1024 * 1024
+    read_sizes = []
+
+    class TrackedFile(FileIO):
+        def read(self, size=-1):
+            read_sizes.append(size)
+            return super().read(size)
+
+    output = _make_output({"patterns": ["*.bin"], "packager": "copy"})
+    output.destination_handler = Mock()
+    output.notification_handler = Mock()
+    data = b"x" * max_read + b"tail"
+    (tmp_path / "firmware.bin").write_bytes(data)
+
+    with patch.object(Path, "open", autospec=True, side_effect=TrackedFile):
+        output.deliver("job-123", True, tmp_path)
+
+    assert len(read_sizes) >= 2
+    for size in read_sizes:
+        assert 0 < size <= max_read
+
+    checksums = output.notification_handler.notify.call_args.args[2]
+    assert checksums == {"job-123/firmware.bin": hashlib.sha256(data).hexdigest()}
 
 
 def test_copy_packager():
