@@ -14,7 +14,7 @@ from jihanki.pipeline import Pipeline
 from jihanki.pipeline.output import NoArtifactsError
 from jihanki.redaction import Redactor, masked_lines
 
-logging.basicConfig(level=logging.DEBUG)
+logging.basicConfig(level=logging.INFO)
 log = logging.getLogger(__name__)
 
 RUN_UID = os.getuid()

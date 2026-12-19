@@ -21,11 +21,15 @@ class NotificationHandler:
 
 
 def send_webhook_async(url, payload, headers=None):
-    response = requests.post(url, json=payload, headers=headers)
+    try:
+        response = requests.post(url, json=payload, headers=headers)
+    except requests.RequestException as exc:
+        # Request errors can include the webhook URL or a header value.
+        raise requests.RequestException(
+            f"Webhook failed: {type(exc).__name__}"
+        ) from None
     if not response.ok:
-        log.error(
-            "Webhook to %s returned %s: %s", url, response.status_code, response.text
-        )
+        log.error("Webhook returned HTTP %s", response.status_code)
     else:
         log.info(f"Webhook response was OK: HTTP {response.status_code}")
 
@@ -55,6 +59,7 @@ class DiscordNotificationHandler(NotificationHandler):
                 "name": "Jihanki",
                 "content": f"Jihanki finished building job {job_id}",
             },
+            description=f"Discord webhook for build {job_id}",
             at_front=True,
         )
 
@@ -108,6 +113,7 @@ class WebhookNotificationHandler(NotificationHandler):
             self.url,
             payload,
             self.headers or None,
+            description=f"Webhook for build {job_id}",
             at_front=True,
         )
 

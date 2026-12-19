@@ -154,7 +154,7 @@ def test_enqueue_description(tmp_path, monkeypatch, caplog):
     assert enqueue.call_args.args[1] == FIELDS
     description = enqueue.call_args.kwargs["description"]
     assert "'pipeline': 'test'" in description and "[REDACTED]" in description
-    assert "unmarked" in caplog.text and URL in caplog.text
+    assert "unmarked" in caplog.text and URL not in caplog.text
     assert_hidden(caplog.text + description)
 
 
