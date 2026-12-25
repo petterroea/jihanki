@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 import pytest
 import requests
 from pydantic import ValidationError
+from rq import Retry
 
 from jihanki.pipeline.output import NoArtifactsError, Output
 from jihanki.pipeline.output.destination import (
@@ -268,6 +269,7 @@ def test_discord_webhook_description(monkeypatch):
     assert args[1] == url
     assert kwargs["description"] == "Discord webhook for build job-123"
     assert kwargs["failure_ttl"] == 86400
+    assert "retry_transient" not in kwargs
 
 
 def test_webhook_notification_url():
@@ -341,6 +343,7 @@ def test_webhook_notification_serializes_paths(monkeypatch):
     assert queued["kwargs"] == {
         "at_front": True,
         "description": "Webhook for build job-123",
+        "retry_transient": True,
         "failure_ttl": 86400,
     }
 
@@ -398,21 +401,84 @@ def test_webhook_notification_supports_headers(monkeypatch):
     assert queued["kwargs"] == {
         "at_front": True,
         "description": "Webhook for build job-123",
+        "retry_transient": True,
         "failure_ttl": 86400,
     }
 
 
-def test_webhook_failure_logs(monkeypatch, caplog):
-    post = Mock(return_value=Mock(ok=False, status_code=403, text="denied: secret"))
+@pytest.mark.parametrize("status", [200, 204])
+def test_webhook_delivery(monkeypatch, status):
+    """Ensures a successful POST completes without scheduling a retry."""
+    post = Mock(return_value=Mock(status_code=status))
     monkeypatch.setattr(requests, "post", post)
-    send_webhook_async("https://example.com/secret", {})
-    assert "403" in caplog.text
+    url = "https://example.com/hook"
+    payload = {"job_id": "job-123"}
+    headers = {"X-Token": "token"}
+
+    result = send_webhook_async(url, payload, headers, retry_transient=True)
+
+    assert result is None
+    post.assert_called_once_with(
+        url, json=payload, headers=headers, timeout=(5, 15), allow_redirects=False
+    )
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        Mock(status_code=429),
+        Mock(status_code=503),
+        requests.ConnectionError("secret"),
+        requests.Timeout("secret"),
+    ],
+)
+def test_transient_webhook_failure(monkeypatch, caplog, outcome):
+    """Ensures temporary delivery failures ask RQ to retry only the notification."""
+    post = Mock(side_effect=[outcome])
+    monkeypatch.setattr(requests, "post", post)
+
+    result = send_webhook_async("https://example.com/secret", {}, retry_transient=True)
+
+    post.assert_called_once()
+    assert isinstance(result, Retry)
+    assert result.max == 3
+    assert result.intervals == [2, 5, 15]
     assert "secret" not in caplog.text
 
-    post.side_effect = requests.ConnectionError("Bad URL /secret")
-    with pytest.raises(requests.RequestException) as exc:
-        send_webhook_async("https://example.com/secret", {})
+
+@pytest.mark.parametrize("status", [302, 403])
+def test_webhook_rejected(monkeypatch, caplog, status):
+    """Ensures redirects and permanent errors fail without exposing the response."""
+    post = Mock(return_value=Mock(status_code=status, text="denied: secret"))
+    monkeypatch.setattr(requests, "post", post)
+
+    with pytest.raises(requests.RequestException, match=f"HTTP {status}") as exc:
+        send_webhook_async("https://example.com/secret", {}, retry_transient=True)
+
+    post.assert_called_once()
+    assert "secret" not in str(exc.value) + caplog.text
+
+
+def test_webhook_invalid_header(monkeypatch):
+    """Ensures invalid headers fail immediately without disclosing the value."""
+    post = Mock(side_effect=requests.exceptions.InvalidHeader("secret"))
+    monkeypatch.setattr(requests, "post", post)
+
+    with pytest.raises(requests.RequestException, match="InvalidHeader") as exc:
+        send_webhook_async("https://example.com/secret", {}, retry_transient=True)
+
     assert "secret" not in str(exc.value)
+
+
+def test_discord_failure(monkeypatch):
+    """Ensures a Discord outage fails the notification without a duplicate post."""
+    post = Mock(return_value=Mock(status_code=503))
+    monkeypatch.setattr(requests, "post", post)
+
+    with pytest.raises(requests.RequestException, match="HTTP 503"):
+        send_webhook_async("https://example.com/secret", {})
+
+    post.assert_called_once()
 
 
 def test_cli_notification():

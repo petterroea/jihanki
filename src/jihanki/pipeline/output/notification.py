@@ -3,7 +3,7 @@ import os
 from datetime import datetime, timezone
 
 import requests
-from rq import Queue
+from rq import Queue, Retry
 
 log = logging.getLogger(__name__)
 
@@ -20,18 +20,27 @@ class NotificationHandler:
         self.notify(job_id, False, {}, None, started_at)
 
 
-def send_webhook_async(url, payload, headers=None):
+def send_webhook_async(url, payload, headers=None, *, retry_transient=False):
     try:
-        response = requests.post(url, json=payload, headers=headers)
+        response = requests.post(
+            url, json=payload, headers=headers, timeout=(5, 15), allow_redirects=False
+        )
     except requests.RequestException as exc:
         # Request errors can include the webhook URL or a header value.
-        raise requests.RequestException(
-            f"Webhook failed: {type(exc).__name__}"
-        ) from None
-    if not response.ok:
-        log.error("Webhook returned HTTP %s", response.status_code)
+        reason = type(exc).__name__
+        transient = isinstance(exc, (requests.ConnectionError, requests.Timeout))
     else:
-        log.info(f"Webhook response was OK: HTTP {response.status_code}")
+        status = response.status_code
+        if 200 <= status < 300:
+            log.info("Webhook delivered (HTTP %s)", status)
+            return
+        reason = f"HTTP {status}"
+        transient = status == 429 or 500 <= status < 600
+
+    if retry_transient and transient:
+        log.warning("Webhook delivery failed: %s", reason)
+        return Retry(max=3, interval=[2, 5, 15])
+    raise requests.RequestException(f"Webhook failed: {reason}")
 
 
 def utc_now():
@@ -114,6 +123,7 @@ class WebhookNotificationHandler(NotificationHandler):
             self.url,
             payload,
             self.headers or None,
+            retry_transient=True,
             description=f"Webhook for build {job_id}",
             at_front=True,
             failure_ttl=FAILURE_TTL,
