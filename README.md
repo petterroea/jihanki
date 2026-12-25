@@ -46,10 +46,8 @@ curl -X POST http://localhost:8000/api/v1/job -H "Authorization: Token foo" --js
 
 jihanki is supposed to run in docker, albeit it can be a bit tricky since you have to wrap your brain around filesystem locations in up to 2 layers of containers. In general, see the provided `docker-compose.yml`.
 
-Failed jobs can contain credentials. By default, Redis keeps them for 24 hours.
-Set `FAILURE_TTL_HOURS` to a positive whole number on both the webserver and worker
-to change retention for newly queued builds and notifications. For example,
-set `FAILURE_TTL_HOURS=6` in your Compose `.env` file.
+Failed jobs can contain credentials, so they are deleted from Redis immediately.
+Check the worker logs for the cause and submit a new job to try again.
 
 If you want to run it locally (for testing, f.ex) you could do this:
 

@@ -258,8 +258,7 @@ def test_discord_notification():
 
 
 def test_discord_webhook_description(monkeypatch):
-    """Ensures Discord jobs use a safe description and the configured failure TTL."""
-    monkeypatch.setenv("FAILURE_TTL_HOURS", "6")
+    """Ensures Discord jobs use a safe description and are deleted on failure."""
     queue = Mock()
     monkeypatch.setattr("jihanki.pipeline.output.notification.Queue", queue)
     url = "https://discord.com/api/webhooks/123/token"
@@ -269,7 +268,7 @@ def test_discord_webhook_description(monkeypatch):
     args, kwargs = queue.return_value.enqueue.call_args
     assert args[1] == url
     assert kwargs["description"] == "Discord webhook for build job-123"
-    assert kwargs["failure_ttl"] == 21600
+    assert kwargs["failure_ttl"] == 0
     assert "retry_transient" not in kwargs
 
 
@@ -302,7 +301,6 @@ def test_webhook_notification_url_from_env(monkeypatch):
 
 def test_webhook_notification_serializes_paths(monkeypatch):
     """Ensures a successful build queues its files and timing in the webhook payload."""
-    monkeypatch.delenv("FAILURE_TTL_HOURS", raising=False)
     queued = {}
 
     class DummyQueue:
@@ -346,13 +344,12 @@ def test_webhook_notification_serializes_paths(monkeypatch):
         "at_front": True,
         "description": "Webhook for build job-123",
         "retry_transient": True,
-        "failure_ttl": 86400,
+        "failure_ttl": 0,
     }
 
 
 def test_webhook_notification_supports_headers(monkeypatch):
     """Ensures a build failure queues the webhook with its configured headers."""
-    monkeypatch.setenv("FAILURE_TTL_HOURS", "6")
     queued = {}
 
     class DummyQueue:
@@ -405,7 +402,7 @@ def test_webhook_notification_supports_headers(monkeypatch):
         "at_front": True,
         "description": "Webhook for build job-123",
         "retry_transient": True,
-        "failure_ttl": 21600,
+        "failure_ttl": 0,
     }
 
 

@@ -9,7 +9,7 @@ from sanic import Sanic
 from sanic.response import json, text
 
 from .pipeline import get_pipelines
-from .redis import failure_ttl, redis_connection
+from .redis import redis_connection
 from .worker import run_job
 
 log = logging.getLogger(__name__)
@@ -100,7 +100,8 @@ async def enqueue_job(request):
         request.json,
         pipeline,
         description=description,
-        failure_ttl=failure_ttl(),
+        # Failed jobs keep their arguments, which can include secrets.
+        failure_ttl=0,
         # A pipeline can override the global TIMEOUT_MINUTES default
         job_timeout=pipeline.build.timeout_seconds or int(TIMEOUT_MINUTES) * 60,
     )

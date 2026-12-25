@@ -58,7 +58,7 @@ class DiscordNotificationHandler(NotificationHandler):
     def notify(
         self, job_id: str, success: bool, files, destination_metadata, started_at=None
     ):
-        from jihanki.redis import failure_ttl, redis_connection
+        from jihanki.redis import redis_connection
 
         q = Queue(connection=redis_connection)
         q.enqueue(
@@ -70,7 +70,8 @@ class DiscordNotificationHandler(NotificationHandler):
             },
             description=f"Discord webhook for build {job_id}",
             at_front=True,
-            failure_ttl=failure_ttl(),
+            # Failed jobs keep their arguments, which can include secrets.
+            failure_ttl=0,
         )
 
 
@@ -101,7 +102,7 @@ class WebhookNotificationHandler(NotificationHandler):
         *,
         error: str | None = None,
     ):
-        from jihanki.redis import failure_ttl, redis_connection
+        from jihanki.redis import redis_connection
 
         q = Queue(connection=redis_connection)
         completed_at = utc_now()
@@ -126,7 +127,8 @@ class WebhookNotificationHandler(NotificationHandler):
             retry_transient=True,
             description=f"Webhook for build {job_id}",
             at_front=True,
-            failure_ttl=failure_ttl(),
+            # Failed jobs keep their arguments, which can include secrets.
+            failure_ttl=0,
         )
 
 
