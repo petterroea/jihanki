@@ -6,9 +6,11 @@ from unittest.mock import Mock
 
 import pytest
 import yaml
+from rq.job import Job
 
 from jihanki import worker
 from jihanki.pipeline import Pipeline
+from jihanki.pipeline.output.notification import send_webhook_async
 from jihanki.pipeline.schema import PipelineSchema
 from jihanki.redaction import Redactor, masked_lines
 
@@ -141,7 +143,7 @@ def test_webhook_failure_log_fields(caplog):
     """Ensures structured RQ errors omit webhook credentials."""
     logger = logging.getLogger("rq.worker")
     fields = {
-        "func": "jihanki.pipeline.output.notification.send_webhook_async",
+        "func": Job.create(send_webhook_async, connection=Mock()).func_name,
         "arguments": (URL, {}, {"Authorization": DYNAMIC}),
         "kwargs": {"retry_transient": True},
     }

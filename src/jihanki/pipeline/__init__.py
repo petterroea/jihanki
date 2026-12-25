@@ -6,9 +6,12 @@ import yaml
 from .build import Build
 from .input import Input
 from .output import Output
+from .output.notification import send_webhook_async
 from .schema import PipelinesFileSchema
 
 log = logging.getLogger(__name__)
+
+_WEBHOOK_FUNC = f"{send_webhook_async.__module__}.{send_webhook_async.__qualname__}"
 
 
 class Pipeline:
@@ -57,10 +60,7 @@ class Pipeline:
 # Both build and notification jobs import this package in a fresh RQ worker.
 def _mask_job_fields(record):
     # RQ includes the original positional arguments in structured failure logs.
-    if (
-        getattr(record, "func", None)
-        == "jihanki.pipeline.output.notification.send_webhook_async"
-    ):
+    if getattr(record, "func", None) == _WEBHOOK_FUNC:
         record.arguments = ()
         record.kwargs = {}
         return True
