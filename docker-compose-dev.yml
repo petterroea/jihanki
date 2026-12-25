@@ -11,6 +11,7 @@ services:
     ports:
       - 8000:8000
     environment:
+      FAILURE_TTL_HOURS: "${FAILURE_TTL_HOURS-24}"
       JIHANKI_TOKEN: Iov4rx01u2utaQV6duswrulmekZyV4K5eR6oyF6n19M
       PIPELINES_LOCATION: /srv/jihanki/test-pipelines/c_compile_sourcedir/pipelines.yml
     depends_on:
@@ -25,6 +26,7 @@ services:
       dockerfile: jihanki.Dockerfile
     command: ["worker"]
     environment:
+      FAILURE_TTL_HOURS: "${FAILURE_TTL_HOURS-24}"
       JIHANKI_TOKEN: Iov4rx01u2utaQV6duswrulmekZyV4K5eR6oyF6n19M
       DOCKER_HOST: "tcp://dind:2375"
       SCRATCH_DIR: "/docker-scratch"

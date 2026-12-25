@@ -157,7 +157,7 @@ def test_webhook_failure_log_fields(caplog):
 
 
 def test_enqueue_description(tmp_path, monkeypatch, caplog):
-    """Ensures build jobs use a redacted description and a one-day failure TTL."""
+    """Ensures build jobs use a redacted description and the configured failure TTL."""
     caplog.set_level(logging.DEBUG)
     path = tmp_path / "p.yml"
     path.write_text(
@@ -165,6 +165,7 @@ def test_enqueue_description(tmp_path, monkeypatch, caplog):
     )
     monkeypatch.setenv("PIPELINES_LOCATION", str(path))
     monkeypatch.setenv("JIHANKI_TOKEN", "test")
+    monkeypatch.setenv("FAILURE_TTL_HOURS", "6")
     from jihanki import webserver
 
     enqueue = Mock(return_value=SimpleNamespace(id="job-1"))
@@ -174,7 +175,7 @@ def test_enqueue_description(tmp_path, monkeypatch, caplog):
 
     assert response.status == 200
     assert enqueue.call_args.args[1] == FIELDS
-    assert enqueue.call_args.kwargs["failure_ttl"] == 86400
+    assert enqueue.call_args.kwargs["failure_ttl"] == 21600
 
     description = enqueue.call_args.kwargs["description"]
     assert "'pipeline': 'test'" in description and "[REDACTED]" in description
