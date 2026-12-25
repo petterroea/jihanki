@@ -112,8 +112,9 @@ Posts a message to a Discord webhook once. Jihanki does not retry Discord posts.
 Posts job results as JSON to an HTTP endpoint. Use the final URL. Redirects are
 not followed and only 2xx responses count as success.
 
-On connection errors, timeouts, HTTP 429 or 5xx responses, Jihanki retries the
-same notification after 2, 5 and 15 seconds. The build runs only once.
+On connection errors, timeouts, HTTP 429 or 5xx responses, Jihanki schedules
+retries of the same notification after 10 seconds, 1 minute and 5 minutes.
+Actual delivery depends on worker availability. The build runs only once.
 Receivers should handle duplicate deliveries for the same `job_id`.
 
 The payload contains `job_id`, `success`, `files`, `started_at`, `completed_at`,

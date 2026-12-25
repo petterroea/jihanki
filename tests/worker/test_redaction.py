@@ -137,6 +137,23 @@ def test_rq_log_fields(job, caplog):
     assert caplog.records[-1].kwargs == {"url": URL}
 
 
+def test_webhook_failure_log_fields(caplog):
+    """Ensures structured RQ errors omit webhook credentials."""
+    logger = logging.getLogger("rq.worker")
+    fields = {
+        "func": "jihanki.pipeline.output.notification.send_webhook_async",
+        "arguments": (URL, {}, {"Authorization": DYNAMIC}),
+        "kwargs": {"retry_transient": True},
+    }
+
+    logger.error("webhook failed", extra=fields)
+
+    record = caplog.records[-1]
+    assert record.func == fields["func"]
+    assert record.arguments == ()
+    assert record.kwargs == {}
+
+
 def test_enqueue_description(tmp_path, monkeypatch, caplog):
     """Ensures build jobs use a redacted description and a one-day failure TTL."""
     caplog.set_level(logging.DEBUG)

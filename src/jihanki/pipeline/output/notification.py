@@ -39,7 +39,7 @@ def send_webhook_async(url, payload, headers=None, *, retry_transient=False):
 
     if retry_transient and transient:
         log.warning("Webhook delivery failed: %s", reason)
-        return Retry(max=3, interval=[2, 5, 15])
+        return Retry(max=3, interval=[10, 60, 300], enqueue_at_front=True)
     raise requests.RequestException(f"Webhook failed: {reason}")
 
 

@@ -442,7 +442,8 @@ def test_transient_webhook_failure(monkeypatch, caplog, outcome):
     post.assert_called_once()
     assert isinstance(result, Retry)
     assert result.max == 3
-    assert result.intervals == [2, 5, 15]
+    assert result.intervals == [10, 60, 300]
+    assert result.enqueue_at_front is True
     assert "secret" not in caplog.text
 
 
