@@ -138,6 +138,7 @@ def test_rq_log_fields(job, caplog):
 
 
 def test_enqueue_description(tmp_path, monkeypatch, caplog):
+    """Ensures build jobs use a redacted description and a one-day failure TTL."""
     caplog.set_level(logging.DEBUG)
     path = tmp_path / "p.yml"
     path.write_text(
@@ -149,9 +150,13 @@ def test_enqueue_description(tmp_path, monkeypatch, caplog):
 
     enqueue = Mock(return_value=SimpleNamespace(id="job-1"))
     monkeypatch.setattr(webserver.q, "enqueue", enqueue)
+
     response = asyncio.run(webserver.enqueue_job(SimpleNamespace(json=FIELDS)))
+
     assert response.status == 200
     assert enqueue.call_args.args[1] == FIELDS
+    assert enqueue.call_args.kwargs["failure_ttl"] == 86400
+
     description = enqueue.call_args.kwargs["description"]
     assert "'pipeline': 'test'" in description and "[REDACTED]" in description
     assert "unmarked" in caplog.text and URL not in caplog.text
