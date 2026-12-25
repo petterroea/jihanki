@@ -101,7 +101,7 @@ timeout covers all uploads. If delivery fails, completed uploads remain in S3.
 
 ### `discord` destination
 
-Posts a message to a Discord webhook.
+Posts a message to a Discord webhook once. Jihanki does not retry Discord posts.
 
 | Option | Type | Required | Description |
 |--------|------|----------|-------------|
@@ -109,7 +109,13 @@ Posts a message to a Discord webhook.
 
 ### `webhook` destination
 
-Posts job results as JSON to an HTTP endpoint.
+Posts job results as JSON to an HTTP endpoint. Use the final URL. Redirects are
+not followed and only 2xx responses count as success.
+
+On connection errors, timeouts, HTTP 429 or 5xx responses, Jihanki schedules
+retries of the same notification after 10 seconds, 1 minute and 5 minutes.
+Actual delivery depends on worker availability. The build runs only once.
+Receivers should handle duplicate deliveries for the same `job_id`.
 
 The payload contains `job_id`, `success`, `files`, `started_at`, `completed_at`,
 and `duration_seconds`. A failed job sends `success: false`, an empty `files`

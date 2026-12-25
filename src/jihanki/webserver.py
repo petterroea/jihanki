@@ -100,6 +100,8 @@ async def enqueue_job(request):
         request.json,
         pipeline,
         description=description,
+        # Failed jobs keep their arguments, which can include secrets.
+        failure_ttl=0,
         # A pipeline can override the global TIMEOUT_MINUTES default
         job_timeout=pipeline.build.timeout_seconds or int(TIMEOUT_MINUTES) * 60,
     )

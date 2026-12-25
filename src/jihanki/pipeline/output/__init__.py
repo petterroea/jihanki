@@ -139,4 +139,3 @@ class Output:
                 self.notification_handler.notify(
                     job_id, success, file_checksums, metadata, started_at
                 )
-                log.info("Successfully notified of completion")

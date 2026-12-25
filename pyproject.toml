@@ -15,7 +15,7 @@ classifiers = [
 dependencies = [
     "boto3>=1.36",
     "sanic",
-    "rq",
+    "rq>=3.1.0",
     "pyyaml",
     "docker",
     "pydantic"

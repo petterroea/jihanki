@@ -21,19 +21,6 @@ RUN_UID = os.getuid()
 RUN_GID = os.getgid()
 
 
-def _mask_job_fields(record):
-    # RQ includes the original positional arguments in structured failure logs.
-    args = getattr(record, "arguments", None)
-    if isinstance(args, tuple) and len(args) == 2 and isinstance(args[1], Pipeline):
-        variables, pipeline = args
-        if pipeline.input.secret_fields():
-            record.arguments = (pipeline.input.masked_fields(variables), pipeline)
-    return True
-
-
-logging.getLogger("rq.worker").addFilter(_mask_job_fields)
-
-
 class BuildFailed(RuntimeError):
     pass
 

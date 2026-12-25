@@ -6,9 +6,11 @@ from unittest.mock import Mock
 
 import pytest
 import yaml
+from rq.job import Job
 
 from jihanki import worker
 from jihanki.pipeline import Pipeline
+from jihanki.pipeline.output.notification import send_webhook_async
 from jihanki.pipeline.schema import PipelineSchema
 from jihanki.redaction import Redactor, masked_lines
 
@@ -137,7 +139,25 @@ def test_rq_log_fields(job, caplog):
     assert caplog.records[-1].kwargs == {"url": URL}
 
 
+def test_webhook_failure_log_fields(caplog):
+    """Ensures structured RQ errors omit webhook credentials."""
+    logger = logging.getLogger("rq.worker")
+    fields = {
+        "func": Job.create(send_webhook_async, connection=Mock()).func_name,
+        "arguments": (URL, {}, {"Authorization": DYNAMIC}),
+        "kwargs": {"retry_transient": True},
+    }
+
+    logger.error("webhook failed", extra=fields)
+
+    record = caplog.records[-1]
+    assert record.func == fields["func"]
+    assert record.arguments == ()
+    assert record.kwargs == {}
+
+
 def test_enqueue_description(tmp_path, monkeypatch, caplog):
+    """Ensures build jobs use a redacted description and are deleted on failure."""
     caplog.set_level(logging.DEBUG)
     path = tmp_path / "p.yml"
     path.write_text(
@@ -149,9 +169,13 @@ def test_enqueue_description(tmp_path, monkeypatch, caplog):
 
     enqueue = Mock(return_value=SimpleNamespace(id="job-1"))
     monkeypatch.setattr(webserver.q, "enqueue", enqueue)
+
     response = asyncio.run(webserver.enqueue_job(SimpleNamespace(json=FIELDS)))
+
     assert response.status == 200
     assert enqueue.call_args.args[1] == FIELDS
+    assert enqueue.call_args.kwargs["failure_ttl"] == 0
+
     description = enqueue.call_args.kwargs["description"]
     assert "'pipeline': 'test'" in description and "[REDACTED]" in description
     assert "unmarked" in caplog.text and URL not in caplog.text

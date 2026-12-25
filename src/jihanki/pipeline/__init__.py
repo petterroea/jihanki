@@ -6,9 +6,12 @@ import yaml
 from .build import Build
 from .input import Input
 from .output import Output
+from .output.notification import send_webhook_async
 from .schema import PipelinesFileSchema
 
 log = logging.getLogger(__name__)
+
+_WEBHOOK_FUNC = f"{send_webhook_async.__module__}.{send_webhook_async.__qualname__}"
 
 
 class Pipeline:
@@ -52,6 +55,25 @@ class Pipeline:
 
     def get_env_variables(self, variables):
         return self.input.get_env_variables(variables)
+
+
+# Both build and notification jobs import this package in a fresh RQ worker.
+def _mask_job_fields(record):
+    # RQ includes the original positional arguments in structured failure logs.
+    if getattr(record, "func", None) == _WEBHOOK_FUNC:
+        record.arguments = ()
+        record.kwargs = {}
+        return True
+
+    args = getattr(record, "arguments", None)
+    if isinstance(args, tuple) and len(args) == 2 and isinstance(args[1], Pipeline):
+        variables, pipeline = args
+        if pipeline.input.secret_fields():
+            record.arguments = (pipeline.input.masked_fields(variables), pipeline)
+    return True
+
+
+logging.getLogger("rq.worker").addFilter(_mask_job_fields)
 
 
 def get_pipelines(file: Path):
