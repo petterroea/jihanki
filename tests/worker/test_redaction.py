@@ -1,12 +1,16 @@
 import asyncio
+import json
 import logging
+import socket
 import traceback
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 import yaml
+from docker.utils.socket import frames_iter
 from rq.job import Job
+from sanic.compat import Header
 
 from jihanki import worker
 from jihanki.pipeline import Pipeline
@@ -86,6 +90,30 @@ def test_stream_masks_complete_lines_and_split_utf8():
         "normal",
         "last�",
     ]
+
+
+def test_tty_output_masks_first_line(caplog):
+    """Ensures the first bytes reach the redactor when a command uses a TTY."""
+    caplog.set_level(logging.DEBUG)
+    container = Mock()
+    api = container.client.api
+    api.exec_inspect.return_value = {"ExitCode": 0}
+
+    def start(exec_id, *, stream, tty=False):
+        return (chunk for _, chunk in frames_iter(reader, tty))
+
+    api.exec_start.side_effect = start
+    reader, writer = socket.socketpair()
+    with reader, writer:
+        writer.sendall(DYNAMIC.encode())
+        writer.shutdown(socket.SHUT_WR)
+
+        output, _ = worker.docker_exec_run(
+            container, "/", "build", "root", redact=Redactor([DYNAMIC])
+        )
+
+    assert output == "[REDACTED]"
+    assert "docker STDOUT/ERR: [REDACTED]" in caplog.messages
 
 
 def test_setup_and_build_logs(job, tmp_path, caplog):
@@ -170,7 +198,8 @@ def test_enqueue_description(tmp_path, monkeypatch, caplog):
     enqueue = Mock(return_value=SimpleNamespace(id="job-1"))
     monkeypatch.setattr(webserver.q, "enqueue", enqueue)
 
-    response = asyncio.run(webserver.enqueue_job(SimpleNamespace(json=FIELDS)))
+    request = SimpleNamespace(json=FIELDS, headers=Header())
+    response = asyncio.run(webserver.enqueue_job(request))
 
     assert response.status == 200
     assert enqueue.call_args.args[1] == FIELDS
@@ -193,3 +222,134 @@ def test_unmarked_job_keeps_diagnostics(job, caplog):
     with pytest.raises(ValueError, match="private"):
         worker.run_job(FIELDS, pipeline)
     assert DYNAMIC in caplog.text
+
+
+@pytest.fixture()
+def submission(tmp_path, monkeypatch):
+    path = tmp_path / "p.yml"
+    path.write_text(
+        yaml.safe_dump({"version": "1", "pipelines": {"test": schema(tmp_path)}})
+    )
+    monkeypatch.setenv("PIPELINES_LOCATION", str(path))
+    monkeypatch.setenv("JIHANKI_TOKEN", "test")
+    from jihanki import webserver
+
+    monkeypatch.setattr(webserver, "pipelines", webserver.get_pipelines(path))
+    store = {}
+
+    def save(key, data, *, ex):
+        store[key] = data.encode() if isinstance(data, str) else data
+
+    pipe = Mock()
+    pipe.get.side_effect = store.get
+    pipe.set.side_effect = save
+    connection = Mock()
+    connection.pipeline.return_value = pipe
+    connection.__rq_redis_server_version = (7, 0, 0)
+    monkeypatch.setattr(webserver.q, "connection", connection)
+    enqueue = Mock(wraps=webserver.q.enqueue)
+    monkeypatch.setattr(webserver.q, "enqueue", enqueue)
+    monkeypatch.setattr(
+        webserver.redis_connection,
+        "transaction",
+        lambda fn, *keys, **kwargs: fn(pipe),
+    )
+
+    def send(fields, *keys, authorization="Token test"):
+        headers = Header(("Idempotency-Key", key) for key in keys)
+        if authorization:
+            headers["Authorization"] = authorization
+        request = SimpleNamespace(json=fields, path="/api/v1/job", headers=headers)
+        denied = asyncio.run(webserver.token_checker(request))
+        if denied is not None:
+            return denied
+        return asyncio.run(webserver.enqueue_job(request))
+
+    return webserver, pipe, store, send
+
+
+@pytest.mark.parametrize("key", ["!", "x" * 255])
+def test_idempotent_submission(submission, key):
+    """Ensures retries return the queued ID without renewing the 24-hour receipt."""
+    webserver, pipe, receipts, send = submission
+    accepted = send(FIELDS, key)
+    replay = send(dict(reversed(list(FIELDS.items()))), key)
+
+    assert accepted.status == replay.status == 200
+    job_id = json.loads(accepted.body)["job_id"]
+    assert job_id != key
+    assert json.loads(replay.body) == {"job_id": job_id}
+    pipe.rpush.assert_called_once_with(webserver.q.key, job_id)
+    pipe.set.assert_called_once()
+    assert pipe.set.call_args.kwargs["ex"] == 86400
+    pipe.expire.assert_not_called()
+    options = webserver.q.enqueue.call_args.kwargs
+    assert options.get("job_id") is None
+    assert options["failure_ttl"] == 0
+    assert_hidden(str(receipts) + options["description"])
+
+
+def test_replay_without_pipeline(submission):
+    """Ensures authenticated retries survive removal of the job and pipeline."""
+    webserver, pipe, _, send = submission
+    key = "build/42:retry"
+    accepted = send(FIELDS, key)
+    assert accepted.status == 200
+    webserver.pipelines.clear()
+
+    assert send(FIELDS, key, authorization=None).status == 401
+    assert send(FIELDS, key, authorization="Token wrong").status == 403
+    replay = send(FIELDS, key)
+    assert replay.status == 200
+    assert json.loads(replay.body) == json.loads(accepted.body)
+    assert send(dict(FIELDS, password="changed"), key).status == 409
+    assert send(FIELDS, "other").status == 400
+    pipe.set.assert_called_once()
+    pipe.rpush.assert_called_once()
+
+
+def test_submission_after_expiry(submission):
+    """Ensures an expired receipt allows a fresh job with a new ID."""
+    _, pipe, receipts, send = submission
+    first = send(FIELDS, "one")
+    receipts.clear()
+
+    renewed = send(FIELDS, "one")
+
+    assert first.status == renewed.status == 200
+    assert json.loads(first.body)["job_id"] != json.loads(renewed.body)["job_id"]
+    assert pipe.rpush.call_count == 2
+
+
+def test_replay_after_token_rotation(submission, monkeypatch):
+    """Ensures a new token cannot recover or reuse an accepted key."""
+    webserver, pipe, _, send = submission
+    assert send(FIELDS, "one").status == 200
+    monkeypatch.setattr(webserver, "token", "new")
+
+    assert send(FIELDS, "one", authorization="Token new").status == 409
+    pipe.rpush.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "keys", [("",), ("a b",), ("a\t",), ("\x7f",), ("é",), ("x" * 256,), ("a", "b")]
+)
+def test_invalid_idempotency_key(submission, keys):
+    """Ensures invalid or repeated keys leave no job or receipt."""
+    _, pipe, _, send = submission
+    assert send(FIELDS, *keys).status == 400
+    pipe.set.assert_not_called()
+    pipe.rpush.assert_not_called()
+
+
+@pytest.mark.parametrize("first_keys,second_keys", [((), ()), (("a",), ("b",))])
+def test_independent_submissions(submission, first_keys, second_keys):
+    """Ensures missing or distinct keys create independent jobs."""
+    _, pipe, _, send = submission
+
+    first = send(FIELDS, *first_keys)
+    second = send(FIELDS, *second_keys)
+
+    assert first.status == second.status == 200
+    assert json.loads(first.body)["job_id"] != json.loads(second.body)["job_id"]
+    assert pipe.rpush.call_count == 2

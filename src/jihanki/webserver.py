@@ -1,5 +1,8 @@
+import hmac
+import json as json_mod
 import logging
 import os
+import re
 from pathlib import Path
 
 import yaml
@@ -73,6 +76,35 @@ async def enqueue_job(request):
         log.info("No pipeline")
         return json({"error": "Missing pipeline"}, status=400)
 
+    keys = request.headers.getall("Idempotency-Key", [])
+    if not keys:
+        return _enqueue_new(request)
+    if len(keys) != 1 or not re.fullmatch(r"[!-~]{1,255}", keys[0]):
+        return json({"error": "Invalid Idempotency-Key"}, status=400)
+
+    receipt = f"jihanki:idempotency:{keys[0]}"
+    body = json_mod.dumps(request.json, sort_keys=True).encode()
+    digest = hmac.digest(token.encode(), body, "sha256").hex()
+
+    def submit_once(pipe):
+        previous = pipe.get(receipt)
+        if previous is not None:
+            saved_digest, job_id = json_mod.loads(previous)
+            if not hmac.compare_digest(saved_digest, digest):
+                return json({"error": "Idempotency-Key already in use"}, status=409)
+            return json({"job_id": job_id})
+
+        pipe.multi()
+        response = _enqueue_new(request, pipe)
+        if response.status == 200:
+            record = json_mod.dumps([digest, response.raw_body["job_id"]])
+            pipe.set(receipt, record, ex=24 * 60 * 60)
+        return response
+
+    return redis_connection.transaction(submit_once, receipt, value_from_callable=True)
+
+
+def _enqueue_new(request, pipe=None):
     requested_pipeline = request.json["pipeline"]
 
     if requested_pipeline not in pipelines:
@@ -104,5 +136,6 @@ async def enqueue_job(request):
         failure_ttl=0,
         # A pipeline can override the global TIMEOUT_MINUTES default
         job_timeout=pipeline.build.timeout_seconds or int(TIMEOUT_MINUTES) * 60,
+        pipeline=pipe,
     )
     return json({"job_id": job.id})

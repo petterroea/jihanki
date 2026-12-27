@@ -2,6 +2,7 @@ import logging
 from pathlib import Path
 
 import yaml
+from rq.timeouts import JobTimeoutException
 
 from .build import Build
 from .input import Input
@@ -40,8 +41,35 @@ class Pipeline:
 
     def deliver(self, job_id: str, success: bool, output_dir, started_at=None):
         log.info(f"Delivering to {len(self.output_configs)} outputs")
+        notifications = []
         for output in self.output_configs:
-            output.deliver(job_id, success, output_dir, started_at)
+            file_checksums, metadata = output.deliver_artifacts(
+                job_id, success, output_dir
+            )
+            if output.notification_handler:
+                notifications.append(
+                    (output.notification_handler, file_checksums, metadata)
+                )
+
+        for handler, file_checksums, metadata in notifications:
+            try:
+                handler.notify(job_id, success, file_checksums, metadata, started_at)
+            except JobTimeoutException:
+                raise
+            except Exception as error:
+                log.exception(
+                    "Could not report job %s result (%s)",
+                    job_id,
+                    type(error).__name__,
+                    exc_info=False,
+                )
+
+    def notify_start(self, job_id: str, started_at):
+        seen = set()
+        for output in self.output_configs:
+            handler = output.notification_handler
+            if handler:
+                handler.notify_started(job_id, started_at, seen)
 
     def notify_failure(self, job_id: str, reason: str, started_at):
         for output in self.output_configs:

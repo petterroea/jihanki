@@ -100,7 +100,13 @@ class Output:
         return d
 
     def deliver(self, job_id: str, success: bool, out_dir: Path, started_at=None):
-        # Use glob to create list of all files that should be included in the end result
+        file_checksums, metadata = self.deliver_artifacts(job_id, success, out_dir)
+        if self.notification_handler:
+            self.notification_handler.notify(
+                job_id, success, file_checksums, metadata, started_at
+            )
+
+    def deliver_artifacts(self, job_id: str, success: bool, out_dir: Path):
         log.debug("Finding files to deliver")
         files = find_files(self.patterns, out_dir)
         if len(files) == 0:
@@ -128,14 +134,12 @@ class Output:
             else:
                 log.info("Not delivering files as build failed")
 
+            file_checksums = {}
             if self.notification_handler:
-                file_checksums = {}
                 for p in result_files:
                     sha256 = hashlib.sha256()
                     with p.open("rb") as artifact:
                         while chunk := artifact.read(1024 * 1024):
                             sha256.update(chunk)
                     file_checksums[str(p.relative_to(tmpdir))] = sha256.hexdigest()
-                self.notification_handler.notify(
-                    job_id, success, file_checksums, metadata, started_at
-                )
+            return file_checksums, metadata

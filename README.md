@@ -42,6 +42,20 @@ Running it:
 curl -X POST http://localhost:8000/api/v1/job -H "Authorization: Token foo" --json '{"pipeline": "example_pipeline", "person_name": "Jeff"}'
 ```
 
+## Recover a lost submission response
+
+Jihanki assigns the job ID. By default, every `POST /api/v1/job` queues a new
+build. To retry a submission safely, send an `Idempotency-Key` header with a
+unique value (1–255 visible ASCII characters, for example a UUID).
+
+For 24 hours after acceptance, repeating the same JSON fields, token and key
+returns the original `job_id`, even if the build failed or the job expired.
+Reusing a key with different fields or a different valid token returns HTTP 409.
+
+All API instances must share Redis. Replays do not extend the receipt lifetime.
+If the receipt expires or is lost, the next request queues a new job with a
+fresh ID. Use a new key for each intentional rebuild.
+
 ## Running jihanki
 
 jihanki is supposed to run in docker, albeit it can be a bit tricky since you have to wrap your brain around filesystem locations in up to 2 layers of containers. In general, see the provided `docker-compose.yml`.
