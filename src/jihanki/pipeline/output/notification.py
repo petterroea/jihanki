@@ -13,7 +13,11 @@ class NotificationHandler:
     """Base class for pipeline job notifications."""
 
     def notify_started(self, job_id: str, started_at, seen: set):
-        """Handlers can use seen to notify a shared recipient once per job."""
+        """Attempt one start notification per recipient across all outputs.
+
+        Add the recipient to the job's shared `seen` set before sending so
+        other outputs skip it even if delivery fails.
+        """
 
     def notify(
         self, job_id: str, success: bool, files, destination_metadata, started_at=None

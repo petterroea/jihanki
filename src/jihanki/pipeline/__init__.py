@@ -43,13 +43,17 @@ class Pipeline:
         log.info(f"Delivering to {len(self.output_configs)} outputs")
         notifications = []
         for output in self.output_configs:
-            result = output.deliver_artifacts(job_id, success, output_dir)
+            file_checksums, metadata = output.deliver_artifacts(
+                job_id, success, output_dir
+            )
             if output.notification_handler:
-                notifications.append((output.notification_handler, result))
+                notifications.append(
+                    (output.notification_handler, file_checksums, metadata)
+                )
 
-        for handler, result in notifications:
+        for handler, file_checksums, metadata in notifications:
             try:
-                handler.notify(job_id, success, *result, started_at)
+                handler.notify(job_id, success, file_checksums, metadata, started_at)
             except JobTimeoutException:
                 raise
             except Exception as error:

@@ -100,9 +100,11 @@ class Output:
         return d
 
     def deliver(self, job_id: str, success: bool, out_dir: Path, started_at=None):
-        result = self.deliver_artifacts(job_id, success, out_dir)
+        file_checksums, metadata = self.deliver_artifacts(job_id, success, out_dir)
         if self.notification_handler:
-            self.notification_handler.notify(job_id, success, *result, started_at)
+            self.notification_handler.notify(
+                job_id, success, file_checksums, metadata, started_at
+            )
 
     def deliver_artifacts(self, job_id: str, success: bool, out_dir: Path):
         log.debug("Finding files to deliver")
