@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 import pytest
 import requests
 from pydantic import ValidationError
+from redis.exceptions import ConnectionError as RedisConnectionError
 from rq import Retry
 
 from jihanki.pipeline.output import NoArtifactsError, Output
@@ -406,6 +407,58 @@ def test_webhook_notification_supports_headers(monkeypatch):
     }
 
 
+@pytest.mark.parametrize(
+    "success, files, error",
+    [(True, {"job-123/out.bin": "abc123"}, None), (False, {}, "Build failed")],
+    ids=["success", "failure"],
+)
+def test_webhook_enqueue_failure(monkeypatch, success, files, error):
+    """Ensures the handler posts the build result once when Redis is unavailable."""
+    monkeypatch.setattr("rq.Queue.enqueue", Mock(side_effect=RedisConnectionError))
+    post = Mock(return_value=Mock(status_code=204))
+    monkeypatch.setattr(requests, "post", post)
+    url = "https://example.com/hook"
+    headers = {"X-Token": "token"}
+    handler = WebhookNotificationHandler({"url": url, "headers": headers})
+
+    handler.notify("job-123", success, files, None, error=error)
+
+    post.assert_called_once()
+    args, kwargs = post.call_args
+    assert args[0] == url
+    assert kwargs["headers"] == headers
+    assert kwargs["timeout"] == (1, 2)
+    assert kwargs["allow_redirects"] is False
+    assert kwargs["stream"] is True
+    post.return_value.close.assert_called_once_with()
+
+    payload = kwargs["json"]
+    assert payload["job_id"] == "job-123"
+    assert payload["success"] is success
+    assert payload["files"] == files
+    assert payload.get("error") == error
+    assert "status" not in payload
+
+
+def test_webhook_fallback_unavailable(monkeypatch, caplog):
+    """Ensures a 503 during fallback ends delivery without retries or leaked secrets."""
+    enqueue = Mock(side_effect=RedisConnectionError)
+    monkeypatch.setattr("rq.Queue.enqueue", enqueue)
+    post = Mock(return_value=Mock(status_code=503, text="secret response"))
+    monkeypatch.setattr(requests, "post", post)
+    handler = WebhookNotificationHandler(
+        {"url": "https://example.com/secret", "headers": {"X-Token": "secret"}}
+    )
+
+    result = handler.notify("job-123", True, {}, None)
+
+    assert result is None
+    enqueue.assert_called_once()
+    post.assert_called_once()
+    post.return_value.close.assert_called_once_with()
+    assert "secret" not in caplog.text
+
+
 @pytest.mark.parametrize("status", [200, 204])
 def test_webhook_delivery(monkeypatch, status):
     """Ensures a successful POST completes without scheduling a retry."""
@@ -419,8 +472,14 @@ def test_webhook_delivery(monkeypatch, status):
 
     assert result is None
     post.assert_called_once_with(
-        url, json=payload, headers=headers, timeout=(5, 15), allow_redirects=False
+        url,
+        json=payload,
+        headers=headers,
+        timeout=(5, 15),
+        allow_redirects=False,
+        stream=True,
     )
+    post.return_value.close.assert_called_once_with()
 
 
 @pytest.mark.parametrize(
@@ -457,6 +516,7 @@ def test_webhook_rejected(monkeypatch, caplog, status):
         send_webhook_async("https://example.com/secret", {}, retry_transient=True)
 
     post.assert_called_once()
+    post.return_value.close.assert_called_once_with()
     assert "secret" not in str(exc.value) + caplog.text
 
 
@@ -480,6 +540,7 @@ def test_discord_failure(monkeypatch):
         send_webhook_async("https://example.com/secret", {})
 
     post.assert_called_once()
+    post.return_value.close.assert_called_once_with()
 
 
 def test_cli_notification():

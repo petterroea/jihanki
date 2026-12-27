@@ -98,7 +98,7 @@ def docker_exec_run(
     exec_id = api.exec_create(
         container.id, command, workdir=pwd, user=user, environment=environment, tty=True
     )
-    stream = api.exec_start(exec_id, stream=True)
+    stream = api.exec_start(exec_id, stream=True, tty=True)
 
     collected_lines = []
     for content in masked_lines(stream, redact):
@@ -122,6 +122,7 @@ def run_job(variables, pipeline):
     started_at = datetime.now(timezone.utc)
     log.info(f"Job is running, job id {job.id}")
     try:
+        pipeline.notify_start(job.id, started_at)
         _run_job(job.id, variables, pipeline, started_at, redact)
     except Exception as error:
         # Docker and destination exceptions can contain sensitive configuration.

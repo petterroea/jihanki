@@ -2,6 +2,10 @@
 
 A list of output configurations. Each entry defines which artifacts to collect, how to package them, where to deliver them, and how to notify on completion.
 
+Jihanki reports success only after all outputs finish delivery. Each output
+sends its own result, even when outputs share a webhook. If a later delivery
+fails, files already delivered stay in place.
+
 ```yaml
 build:
   # [...]
@@ -117,6 +121,9 @@ retries of the same notification after 10 seconds, 1 minute and 5 minutes.
 Actual delivery depends on worker availability. The build runs only once.
 Receivers should handle duplicate deliveries for the same `job_id`.
 
+If Redis fails while queuing a result, the worker sends it directly once.
+If the queue acknowledgement was lost, both deliveries can arrive.
+
 The payload contains `job_id`, `success`, `files`, `started_at`, `completed_at`,
 and `duration_seconds`. A failed job sends `success: false`, an empty `files`
 map, and an `error` summary. `started_at` is captured when the worker starts running the
@@ -130,6 +137,24 @@ time when calculating durations.
 | `url_from_env` | string | Environment variable name containing the webhook URL |
 | `headers` | map | Optional static HTTP headers to send with the webhook |
 | `headers_from_env` | map | Optional map of header name to environment variable for secret header values |
+| `notify_start` | boolean | Send a running event before the build. Defaults to `false`. |
+
+#### Build progress
+
+Set `notify_start: true` under `notify.options` to send a start event
+to the result URL with the same headers when the worker picks up a build.
+
+```json
+{"job_id":"job-123","status":"running","started_at":"2026-04-20T12:00:00Z"}
+```
+
+The worker sends one start per distinct URL and set of headers if any
+matching output opts in. It tries once and continues if delivery fails.
+Direct requests use a 1-second connect timeout and a 2-second read timeout.
+Both count against the job timeout.
+
+Use the result's `success` field even if the start never arrives.
+Ignore starts received after a result.
 
 ### `cli` destination
 
